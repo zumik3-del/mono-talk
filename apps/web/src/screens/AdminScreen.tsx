@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import type { AdminAllowlistEntry, MeResponse } from "@mono-talk/shared";
+import type {
+  AdminAllowlistEntry,
+  AdminUserEntry,
+  MeResponse,
+} from "@mono-talk/shared";
 import {
   addAllowedEmail,
   fetchAdminUsers,
   fetchAllowlist,
   removeAllowedEmail,
   revokeUser,
-  type AdminUserEntry,
 } from "../api/auth";
 import { ApiRequestError } from "../api/client";
 import { ProfileButton } from "../components/ProfileButton";
