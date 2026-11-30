@@ -15,3 +15,13 @@ body {
   margin: 0;
   -webkit-tap-highlight-color: transparent;
 }
+
+/*
+ * While the in-call screen is mounted, a pull-down must not reload the page:
+ * that would tear down the WebRTC session. The rooms list keeps normal
+ * pull-to-refresh.
+ */
+html.call-overscroll,
+body.call-overscroll {
+  overscroll-behavior-y: contain;
+}

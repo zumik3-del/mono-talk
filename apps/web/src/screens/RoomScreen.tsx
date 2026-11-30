@@ -313,6 +313,14 @@ function describeError(
   return null;
 }
 
+/** Root class that applies `overscroll-behavior-y: contain` (index.css). */
+const IN_CALL_OVERSCROLL_CLASS = "call-overscroll";
+
+/** A call that must not be ended by an accidental reload. */
+function isActiveCallPhase(phase: CallSnapshot["phase"]): boolean {
+  return phase === "connected" || phase === "reconnecting";
+}
+
 function InCall({
   session,
   roomName,
@@ -338,6 +346,7 @@ function InCall({
   );
   const transmit = useTransmitSnapshot(session.controller);
   const [wakeLockSupported] = useState(isWakeLockSupported);
+  const leavingRef = useRef(false);
 
   useEffect(() => {
     const keeper = new ScreenWakeLockKeeper();
@@ -346,6 +355,43 @@ function InCall({
       void keeper.stop();
     };
   }, []);
+
+  // A pull-down on the in-call screen must not reload the page: it would drop
+  // the WebRTC session. The rooms list keeps normal pull-to-refresh.
+  useEffect(() => {
+    if (typeof document === "undefined") {
+      return;
+    }
+    const root = document.documentElement;
+    const body = document.body;
+    root.classList.add(IN_CALL_OVERSCROLL_CLASS);
+    body.classList.add(IN_CALL_OVERSCROLL_CLASS);
+    return () => {
+      root.classList.remove(IN_CALL_OVERSCROLL_CLASS);
+      body.classList.remove(IN_CALL_OVERSCROLL_CLASS);
+    };
+  }, []);
+
+  const callActive = isActiveCallPhase(call.phase);
+
+  // A reload cannot preserve a browser call, so ask before an accidental one.
+  // Leave is intentional: `leavingRef` silences the prompt immediately.
+  useEffect(() => {
+    if (!callActive || typeof window === "undefined") {
+      return;
+    }
+    const guard = (event: BeforeUnloadEvent): void => {
+      if (leavingRef.current) {
+        return;
+      }
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", guard);
+    return () => {
+      window.removeEventListener("beforeunload", guard);
+    };
+  }, [callActive]);
 
   const status = useMemo(
     () => describeStatus(call, transmit),
@@ -489,6 +535,9 @@ function InCall({
                 type="button"
                 data-testid="leave-button"
                 onClick={() => {
+                  // Leaving is intentional: silence the reload guard before
+                  // the async teardown finishes.
+                  leavingRef.current = true;
                   void session.leave().then(onLeave);
                 }}
                 className="flex-1 rounded-xl border border-slate-700 bg-slate-900 px-4 py-3 text-sm font-semibold text-slate-200"
