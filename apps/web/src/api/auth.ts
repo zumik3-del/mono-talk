@@ -20,6 +20,28 @@ export function googleLoginUrl(next: string): string {
   return `${base}/auth/google/start?next=${encodeURIComponent(next)}`;
 }
 
+/** Login methods this deployment can complete; from `GET /api/auth/methods`. */
+export interface LoginMethods {
+  readonly google: boolean;
+  readonly local: boolean;
+}
+
+/** Which sign-in forms the login page should render. */
+export function fetchLoginMethods(): Promise<LoginMethods> {
+  return apiFetch<LoginMethods>("/auth/methods");
+}
+
+/**
+ * Test-only local login: the API answers 204 and sets the normal session
+ * cookie, so the page then reloads into the signed-in route.
+ */
+export function devLogin(email: string, password: string): Promise<void> {
+  return apiFetch<void>("/auth/dev-login", {
+    method: "POST",
+    body: JSON.stringify({ email, password }),
+  });
+}
+
 /** Entry of `GET /api/admin/users`; mirrors the API's AdminUserEntry. */
 export interface AdminUserEntry {
   readonly id: string;

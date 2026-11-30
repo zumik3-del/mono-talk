@@ -85,6 +85,16 @@ Environment variables are read by the API (names exported from
 | `LIVEKIT_URL` | - | Server URL for API-to-LiveKit calls (required, no default) |
 | `LIVEKIT_API_KEY` | - | LiveKit key; also signs room webhooks |
 | `LIVEKIT_API_SECRET` | - | LiveKit secret (32+ chars in production) |
+| `DEV_LOGIN_EMAIL` | - | Test-only local login email; non-production, set with the password |
+| `DEV_LOGIN_PASSWORD` | - | Test-only local login password; non-production, set with the email |
+
+`DEV_LOGIN_EMAIL` / `DEV_LOGIN_PASSWORD` enable a local email/password login
+(`POST /auth/dev-login`) so a fresh deployment can be tested in a browser before
+Google OAuth is configured. Set both or neither; the API refuses to start when
+either is present with `NODE_ENV=production`. The email must also be on the
+allowlist (use `ADMIN_EMAIL`, which is bootstrapped at start, or add it through
+the admin screen), and the login uses the normal session, CSRF and rate-limit
+paths.
 
 Compose-level variables live in `.env` (see `.env.example`): `NODE_ENV`,
 `HTTP_PORT`, `MONO_TALK_TAG`, `LOG_LEVEL`, `LIVEKIT_URL`, `LIVEKIT_API_KEY`,

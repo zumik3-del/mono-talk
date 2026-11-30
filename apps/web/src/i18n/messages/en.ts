@@ -86,6 +86,16 @@ export const enMessages = {
   "errors.RATE_LIMITED": "Too many requests. Wait a moment and retry.",
   "errors.UPSTREAM_UNAVAILABLE": "The voice server is unavailable.",
   "errors.INTERNAL": "Something went wrong.",
+
+  // Test-only local login (DEV_LOGIN_EMAIL/DEV_LOGIN_PASSWORD), non-production.
+  loginEmailLabel: "Email",
+  loginPasswordLabel: "Password",
+  loginLocalButton: "Sign in",
+  loginLocalHint:
+    "Local test sign-in: the email must be on the allowlist. This form is disabled in production.",
+  loginOr: "or",
+  loginError_bad_credentials: "Wrong email or password.",
+  loginError_dev_disabled: "Local sign-in is not enabled on this server.",
 } as const;
 
 export type MessageKey = keyof typeof enMessages;
