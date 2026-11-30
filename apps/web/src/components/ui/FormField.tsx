@@ -56,13 +56,11 @@ export function FormField({
   const fieldId = id ?? generatedId;
   const hintId = `${fieldId}-hint`;
   const errorId = `${fieldId}-error`;
+  // Rule: the error takes over the message slot, so the hint is not rendered
+  // while an error is present and its id must not be referenced either.
+  // aria-describedby therefore lists exactly the ids that exist in the DOM.
   const describedBy =
-    [
-      hint !== undefined ? hintId : null,
-      error !== undefined ? errorId : null,
-    ]
-      .filter((value): value is string => value !== null)
-      .join(" ") || undefined;
+    error !== undefined ? errorId : hint !== undefined ? hintId : undefined;
 
   return (
     <div className={cn("flex min-w-0 flex-col gap-1", className)}>
