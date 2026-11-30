@@ -1,7 +1,9 @@
 name: mono-talk
 
 # Three containers only: the target host is a 1 vCPU / 1 GB VPS.
-# LiveKit is an external service by design (no token issuance wired yet).
+# LiveKit is part of the stack: the API creates rooms and mints join tokens,
+# nginx proxies the browser signalling endpoint at /rtc, and LiveKit delivers
+# room webhooks to https://<APP_ORIGIN>/api/livekit/webhook.
 
 services:
   api:
@@ -22,9 +24,15 @@ services:
       SESSION_IP_SALT: ${SESSION_IP_SALT:?SESSION_IP_SALT must be set}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:?GOOGLE_CLIENT_ID must be set}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:?GOOGLE_CLIENT_SECRET must be set}
-      LIVEKIT_URL: ${LIVEKIT_URL:-ws://livekit:7880}
-      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:-devkey}
-      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:-secret}
+      # Server-to-LiveKit URL (room create, participant removal). The internal
+      # ws:// name is correct in production too; the browser is handed
+      # wss://<APP_ORIGIN>/rtc by the join response (design §2, §9).
+      # No default: production must state it (design §7.5).
+      LIVEKIT_URL: ${LIVEKIT_URL:?LIVEKIT_URL must be set (ws://livekit:7880)}
+      # Required. The API refuses the devkey/secret defaults and any secret
+      # shorter than 32 characters when NODE_ENV=production (the image default).
+      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:?LIVEKIT_API_KEY must be set}
+      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:?LIVEKIT_API_SECRET must be set}
     volumes:
       - api-data:/data
     healthcheck:
@@ -56,7 +64,9 @@ services:
     image: mono-talk-web:${MONO_TALK_TAG:-latest}
     restart: unless-stopped
     depends_on:
+      # nginx resolves the livekit upstream at start-up.
       - api
+      - livekit
     ports:
       - "${HTTP_PORT:-80}:80"
     healthcheck:
@@ -78,14 +88,26 @@ services:
   livekit:
     image: livekit/livekit-server:v1.13.11
     restart: unless-stopped
-    command: ["--config", "/etc/livekit/livekit.yaml"]
+    # The stock entrypoint takes a static config; the wrapper renders
+    # deploy/livekit/livekit.yaml with the runtime key and APP_ORIGIN first,
+    # because LiveKit does not expand env vars in its YAML (design §7.5).
+    entrypoint: ["/bin/sh", "/etc/livekit/entrypoint.sh"]
     environment:
-      # Dev-only defaults; set LIVEKIT_API_KEY/LIVEKIT_API_SECRET in .env.
-      LIVEKIT_KEYS: "${LIVEKIT_API_KEY:-devkey}: ${LIVEKIT_API_SECRET:-secret}"
+      # API key pairs the server authenticates with. Required: the API refuses
+      # the devkey/secret defaults when NODE_ENV=production.
+      LIVEKIT_KEYS: "${LIVEKIT_API_KEY:?LIVEKIT_API_KEY must be set}: ${LIVEKIT_API_SECRET:?LIVEKIT_API_SECRET must be set}"
+      # Read by entrypoint.sh to render webhook.api_key; it must be the same
+      # key the API signs its server calls with. The secret is deliberately not
+      # needed here (it stays in LIVEKIT_KEYS) and never reaches the yaml.
+      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:?LIVEKIT_API_KEY must be set}
+      APP_ORIGIN: ${APP_ORIGIN:?APP_ORIGIN must be set}
     volumes:
       - ./deploy/livekit/livekit.yaml:/etc/livekit/livekit.yaml:ro
-    # Published for direct client testing; later proxied through the commented
-    # nginx TURN block instead.
+      - ./deploy/livekit/entrypoint.sh:/etc/livekit/entrypoint.sh:ro
+      - ./deploy/livekit/render.awk:/etc/livekit/render.awk:ro
+    # The browser reaches signalling through nginx at /rtc; these ports carry
+    # the WebRTC media transport (TCP fallback and UDP mux) directly, which
+    # cannot sit behind the HTTP proxy.
     ports:
       - "7880:7880"
       - "7881:7881"

@@ -1,7 +1,16 @@
 # LiveKit server configuration (single node, no Redis).
 #
-# API keys are NOT stored here: the container receives LIVEKIT_KEYS from
-# docker-compose.yml (LIVEKIT_API_KEY:LIVEKIT_API_SECRET).
+# This file is a TEMPLATE. docker-compose.yml mounts it read-only and
+# deploy/livekit/entrypoint.sh renders it into /tmp/livekit.yaml at container
+# start. The values cannot be written here directly: livekit-server does not
+# expand environment variables in its config, and webhook.api_key must equal the
+# runtime LIVEKIT_API_KEY (design §7.5). Placeholders render from the
+# environment:
+#   LIVEKIT_API_KEY - runtime API key (the public key id, not the secret)
+#   APP_ORIGIN      - public origin, e.g. https://talk.example.com
+#
+# API keys/secrets themselves are NOT stored here: the container receives
+# LIVEKIT_KEYS (built from LIVEKIT_API_KEY/LIVEKIT_API_SECRET) from compose.
 port: 7880
 
 rtc:
@@ -11,9 +20,20 @@ rtc:
   use_external_ip: true
 
 room:
-  auto_create: true
+  # The API is the only room creator and sets max_participants=15 explicitly
+  # (design §7.5). auto_create: true would let a stale join token recreate a
+  # room without that cap, so new rooms must fail here instead.
+  auto_create: false
   # Empty rooms stay around for 5 minutes to survive brief reconnects.
   empty_timeout: 300
+
+webhook:
+  # Signs webhook deliveries; must match one of the configured keys, i.e. the
+  # runtime LIVEKIT_API_KEY (LIVEKIT_API_SECRET is the HMAC key).
+  api_key: '${LIVEKIT_API_KEY}'
+  urls:
+    # Public URL: nginx strips /api and forwards to the API's /livekit/webhook.
+    - '${APP_ORIGIN}/api/livekit/webhook'
 
 logging:
   level: info

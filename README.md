@@ -24,8 +24,9 @@ topology - with no voice features yet.
   `bun:sqlite` and Drizzle ORM.
 - `apps/web`: React 19 + Vite + TypeScript + Tailwind 4 + `vite-plugin-pwa`.
 - `packages/shared`: wire types and configuration names used by both apps.
-- Runtime: nginx serves the built static files and proxies `/api`; LiveKit runs
-  as an external Docker Compose service (no integration yet).
+- Runtime: nginx serves the built static files, proxies `/api` to the API and
+  proxies `/rtc` (WebSocket) to LiveKit. The API creates rooms, mints join
+  tokens and receives LiveKit webhooks.
 
 Everything is sized for a 1 vCPU / 1 GB VPS: no Postgres, Redis, monitoring
 stack or build tooling in runtime images.
@@ -36,7 +37,7 @@ stack or build tooling in runtime images.
 apps/api/          Elysia API, config, Drizzle schema + migrations, Dockerfile
 apps/web/          React PWA, nginx config, Dockerfile
 packages/shared/   Shared TypeScript types (API responses, config keys)
-deploy/livekit/    livekit-server.yaml used by docker-compose.yml
+deploy/livekit/    livekit.yaml template + entrypoint that renders it at start
 .github/workflows/ ci.yml (checks), deploy.yml (manual deploy)
 ```
 
@@ -81,16 +82,18 @@ Environment variables are read by the API (names exported from
 | `PORT` | `3000` | API port |
 | `DATABASE_PATH` | `./data/mono-talk.db` | SQLite file (`/data/mono-talk.db` in Compose) |
 | `LOG_LEVEL` | `info` | `debug` \| `info` \| `warn` \| `error` |
-| `LIVEKIT_URL` | - | Server URL used by later token issuance |
-| `LIVEKIT_API_KEY` | - | LiveKit key (must be set together with the secret) |
-| `LIVEKIT_API_SECRET` | - | LiveKit secret |
+| `LIVEKIT_URL` | - | Server URL for API-to-LiveKit calls (required, no default) |
+| `LIVEKIT_API_KEY` | - | LiveKit key; also signs room webhooks |
+| `LIVEKIT_API_SECRET` | - | LiveKit secret (32+ chars in production) |
 
 Compose-level variables live in `.env` (see `.env.example`): `HTTP_PORT`,
 `MONO_TALK_TAG`, `LOG_LEVEL`, `LIVEKIT_URL`, `LIVEKIT_API_KEY`,
 `LIVEKIT_API_SECRET`.
 
-`LIVEKIT_API_KEY=devkey` / `LIVEKIT_API_SECRET=secret` are **development
-defaults**; set real values before exposing the server.
+`LIVEKIT_API_KEY=devkey` / `LIVEKIT_API_SECRET=secret` are **local development
+values**; the production image refuses them, and refuses a secret shorter than
+32 characters, so replace them (and set `LIVEKIT_URL` explicitly) before
+exposing the server.
 
 ## Docker Compose
 
@@ -105,19 +108,25 @@ docker compose up --build
 | `api` | Bun bundle | internal 3000 | 150M |
 | `livekit` | `livekit/livekit-server:v1.13.11` | 7880, 7881, 7882/udp | 350M |
 
-- `web` serves the PWA and proxies `/api/` to `api:3000`.
+- `web` serves the PWA, proxies `/api/` to `api:3000` and proxies `/rtc` (the
+  LiveKit signalling WebSocket) to `livekit:7880`.
 - `api` runs migrations on start (`apps/api/docker-entrypoint.sh`) and keeps
   SQLite in the `api-data` volume.
-- `livekit` reads `deploy/livekit/livekit.yaml`; API keys come from
-  `LIVEKIT_KEYS` (built from `LIVEKIT_API_KEY`/`LIVEKIT_API_SECRET`). It is not
-  wired to the API yet - no token issuance or client connection.
+- `livekit` runs from `deploy/livekit/livekit.yaml`, a template rendered at
+  container start with `LIVEKIT_API_KEY` and `APP_ORIGIN`: server keys come
+  from `LIVEKIT_KEYS`, and the rendered `webhook` block points at
+  `<APP_ORIGIN>/api/livekit/webhook` with the same key (LiveKit does not expand
+  env vars in its YAML). Rooms are only created by the API (`auto_create:
+  false`), and the browser reaches signalling at `wss://<APP_ORIGIN>/rtc`,
+  proxied by nginx.
 - All services have healthchecks and restart policies.
 
 ## Deployment prerequisites
 
 1. VPS with 1 vCPU / 1 GB, Docker Engine + Compose v2 installed.
 2. The repository checkout on the VPS (e.g. `/opt/mono-talk`), with a `.env`
-   containing real secrets, and `deploy/livekit/livekit.yaml` present.
+   containing real secrets, and the `deploy/livekit/` files present (they are
+   bind-mounted into the livekit container).
 3. DNS for the app domain, ports 80 open; 443 (TLS + TURN) and 7881/7882 are
    needed before voice works - see the commented nginx `stream` block.
 4. **Image publishing is not implemented yet.** `deploy.yml` runs
