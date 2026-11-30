@@ -10,6 +10,7 @@ import { eq } from "drizzle-orm";
 import { sessions, users } from "../src/db/schema";
 import {
   TEST_IP,
+  TEST_SALT,
   allow,
   cookieValue,
   createHarness,
@@ -45,7 +46,7 @@ describe("session lifecycle", () => {
       expect(row?.id).toBe(sha256(token ?? ""));
       expect(row?.id).not.toBe(token);
       expect(JSON.stringify(row)).not.toContain(token ?? "missing-token");
-      expect(row?.ipHash).toBe(sha256(`${TEST_IP}test-salt`));
+      expect(row?.ipHash).toBe(sha256(`${TEST_IP}${TEST_SALT}`));
       expect(JSON.stringify(row)).not.toContain(TEST_IP);
       expect(row?.userAgent).toBeNull();
 

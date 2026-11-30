@@ -1,0 +1,510 @@
+import { afterAll, beforeEach, expect, test } from "bun:test";
+import type { JoinResponse, MeResponse } from "@mono-talk/shared";
+import {
+  ConnectionState,
+  RoomEvent,
+  Track,
+  TrackEvent,
+  type LocalAudioTrack,
+  type LocalTrackPublication,
+  type RemoteParticipant,
+  type TrackPublishOptions,
+} from "livekit-client";
+import type {
+  CallSession as CallSessionType,
+  ParticipantView,
+} from "../src/livekit/session";
+import type { TransmitMachine } from "../src/transmit/machine";
+
+/**
+ * The per-rider microphone state after #2821: `ParticipantView.microphoneEnabled`
+ * is derived for the local rider from the transmit gate and mirrored for a
+ * remote rider from `isMicrophoneEnabled`.
+ *
+ * The wire is stubbed (no LiveKit server in a unit test), but two things are
+ * real: the session's own `LocalAudioTrack`, and the `Room` event emitter. The
+ * fake `publishTrack` keeps the SDK wiring the session depends on - a track
+ * mute/unmute is re-emitted as `RoomEvent.TrackMuted`/`TrackUnmuted`
+ * (`Participant.addTrackPublication` + `Room.onLocalTrackMuted`), which is what
+ * makes the roster rebuild after a gate move.
+ */
+
+// Vite turns this import into a URL; Bun cannot resolve the `?worker&url`
+// query, so shim it before the session module is loaded.
+Bun.plugin({
+  name: "vite-worker-url",
+  setup(build) {
+    build.onResolve({ filter: /\?worker&url$/ }, (args) => ({
+      path: args.path,
+      namespace: "vite-worker-url",
+    }));
+    build.onLoad({ filter: /.*/, namespace: "vite-worker-url" }, () => ({
+      contents: 'export default "/fake-vad-worklet.js";',
+      loader: "js",
+    }));
+  },
+});
+
+const { CallSession } = await import("../src/livekit/session");
+
+type Session = CallSessionType;
+
+const globals = globalThis as unknown as Record<string, unknown>;
+const savedGlobals = new Map<string, unknown>();
+
+function installGlobal(name: string, value: unknown): void {
+  if (!savedGlobals.has(name)) {
+    savedGlobals.set(name, globals[name]);
+  }
+  globals[name] = value;
+}
+
+class FakeMediaStreamTrack {
+  private static nextId = 0;
+
+  readonly kind = "audio";
+  readonly id = `media-track-${(FakeMediaStreamTrack.nextId += 1)}`;
+  enabled = true;
+  stopCount = 0;
+
+  private readonly listeners = new Map<string, Set<() => void>>();
+
+  addEventListener(type: string, listener: () => void): void {
+    const set = this.listeners.get(type) ?? new Set<() => void>();
+    set.add(listener);
+    this.listeners.set(type, set);
+  }
+
+  removeEventListener(type: string, listener: () => void): void {
+    this.listeners.get(type)?.delete(listener);
+  }
+
+  stop(): void {
+    this.stopCount += 1;
+  }
+
+  getConstraints(): MediaTrackConstraints {
+    return {};
+  }
+}
+
+class FakeMediaStream {
+  constructor(readonly tracks: FakeMediaStreamTrack[]) {}
+
+  getTracks(): FakeMediaStreamTrack[] {
+    return [...this.tracks];
+  }
+
+  getAudioTracks(): FakeMediaStreamTrack[] {
+    return [...this.tracks];
+  }
+}
+
+class FakeAudioWorkletNode {
+  readonly port: { onmessage: ((event: MessageEvent) => void) | null } = {
+    onmessage: null,
+  };
+
+  connect<T>(next: T): T {
+    return next;
+  }
+
+  disconnect(): void {}
+}
+
+class FakeAudioContext {
+  state: "suspended" | "running" | "closed" = "suspended";
+  readonly destination = {};
+  readonly audioWorklet = { addModule: async (): Promise<void> => undefined };
+
+  resume = async (): Promise<void> => {
+    if (this.state !== "closed") {
+      this.state = "running";
+    }
+  };
+
+  close = async (): Promise<void> => {
+    this.state = "closed";
+  };
+
+  createMediaStreamSource(): {
+    connect: <T>(next: T) => T;
+    disconnect: () => void;
+  } {
+    return { connect: <T>(next: T) => next, disconnect: () => undefined };
+  }
+
+  createGain(): {
+    gain: { value: number };
+    connect: <T>(next: T) => T;
+    disconnect: () => void;
+  } {
+    return {
+      gain: { value: 0 },
+      connect: <T>(next: T) => next,
+      disconnect: () => undefined,
+    };
+  }
+
+  createMediaStreamDestination(): {
+    stream: FakeMediaStream;
+    disconnect: () => void;
+  } {
+    return {
+      stream: new FakeMediaStream([new FakeMediaStreamTrack()]),
+      disconnect: () => undefined,
+    };
+  }
+}
+
+/** `new AudioContext(...)` must construct, so install a factory function. */
+function createAudioContext(): FakeAudioContext {
+  return new FakeAudioContext();
+}
+
+function installGlobals(): void {
+  installGlobal("MediaStreamTrack", FakeMediaStreamTrack);
+  installGlobal("MediaStream", FakeMediaStream);
+  installGlobal("AudioContext", createAudioContext);
+  installGlobal("AudioWorkletNode", FakeAudioWorkletNode);
+
+  Object.defineProperty(navigator, "mediaDevices", {
+    configurable: true,
+    value: {
+      getUserMedia: async (): Promise<FakeMediaStream> =>
+        new FakeMediaStream([new FakeMediaStreamTrack()]),
+    },
+  });
+}
+
+const ME: MeResponse = {
+  user: {
+    id: "user-1",
+    email: "rider@example.com",
+    name: "Rider",
+    pictureUrl: null,
+    isAdmin: false,
+  },
+  session: {
+    expiresAt: "2027-01-01T00:00:00.000Z",
+    absoluteExpiresAt: "2027-01-02T00:00:00.000Z",
+  },
+};
+
+function joinResponse(): JoinResponse {
+  return {
+    token: "token",
+    url: "wss://livekit.invalid",
+    // Far enough out that the proactive refresh timer does not fire mid-test.
+    expiresAt: new Date(Date.now() + 60 * 60_000).toISOString(),
+    room: {
+      id: "room-1",
+      name: "Ride",
+      ownerUserId: "user-1",
+      memberCount: 1,
+      activeCount: 1,
+      isMember: true,
+      closedAt: null,
+    },
+    participants: [],
+  };
+}
+
+/** A remote rider as the session sees it: identity, name, metadata, mic flag. */
+class FakeRemoteParticipant {
+  isSpeaking = false;
+  readonly metadata: string | undefined = undefined;
+
+  constructor(
+    readonly identity: string,
+    readonly name: string,
+    private enabled: boolean,
+  ) {}
+
+  get isMicrophoneEnabled(): boolean {
+    return this.enabled;
+  }
+
+  setMicrophoneEnabled(enabled: boolean): void {
+    this.enabled = enabled;
+  }
+}
+
+interface Harness {
+  readonly session: Session;
+  readonly publishCalls: LocalAudioTrack[];
+}
+
+function emitRoomEvent(
+  session: Session,
+  event: RoomEvent,
+  ...args: unknown[]
+): void {
+  (
+    session.room as unknown as {
+      emit: (event: RoomEvent, ...args: unknown[]) => void;
+    }
+  ).emit(event, ...args);
+}
+
+function createHarness(): Harness {
+  const session = new CallSession("room-1", ME, {
+    joinRoom: async () => joinResponse(),
+    leaveRoom: async () => undefined,
+  });
+
+  const room = session.room as unknown as {
+    startAudio: () => Promise<boolean>;
+    connect: (...args: unknown[]) => Promise<void>;
+    disconnect: () => Promise<void>;
+    dispose: () => Promise<void>;
+  };
+  room.startAudio = async () => true;
+  room.connect = async () => undefined;
+  room.disconnect = async () => undefined;
+  room.dispose = async () => undefined;
+  Object.defineProperty(session.room, "state", {
+    configurable: true,
+    get: () => ConnectionState.Connected,
+  });
+
+  const publications = session.room.localParticipant.trackPublications;
+  const participant = session.room.localParticipant as unknown as {
+    publishTrack: (
+      track: LocalAudioTrack,
+      options?: TrackPublishOptions,
+    ) => Promise<unknown>;
+    unpublishTrack: (track: LocalAudioTrack) => Promise<unknown>;
+  };
+  const publishCalls: LocalAudioTrack[] = [];
+  let publicationSeq = 0;
+
+  participant.publishTrack = async (track, options) => {
+    publishCalls.push(track);
+    publicationSeq += 1;
+    const publication = {
+      trackSid: `PA_${publicationSeq}`,
+      kind: track.kind,
+      source: options?.source ?? Track.Source.Unknown,
+      track,
+    };
+    publications.set(
+      publication.trackSid,
+      publication as unknown as LocalTrackPublication,
+    );
+    // The SDK forwards publication events to the participant and the room
+    // (livekit-client 2.25: `Participant.addTrackPublication`,
+    // `Room.onLocalTrackMuted`/`onLocalTrackUnmuted`).
+    track.on(TrackEvent.Muted, () => {
+      emitRoomEvent(
+        session,
+        RoomEvent.TrackMuted,
+        publication,
+        session.room.localParticipant,
+      );
+    });
+    track.on(TrackEvent.Unmuted, () => {
+      emitRoomEvent(
+        session,
+        RoomEvent.TrackUnmuted,
+        publication,
+        session.room.localParticipant,
+      );
+    });
+    return publication;
+  };
+  participant.unpublishTrack = async (track) => {
+    for (const [trackSid, publication] of publications) {
+      if (publication.track === track) {
+        publications.delete(trackSid);
+        (publication as { track?: unknown }).track = undefined;
+        return publication;
+      }
+    }
+    return undefined;
+  };
+
+  return { session, publishCalls };
+}
+
+function settled(): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, 20);
+  });
+}
+
+interface ControllerInternals {
+  machine: TransmitMachine;
+  handleProbe(data: unknown): void;
+}
+
+function machineOf(session: Session): TransmitMachine {
+  return (session.controller as unknown as ControllerInternals).machine;
+}
+
+interface VadFrame {
+  readonly at: number;
+  readonly rmsDb?: number;
+  readonly speech?: boolean;
+  readonly silence?: boolean;
+}
+
+/**
+ * Feeds one worklet frame exactly like `AudioWorkletNode.port.onmessage` does:
+ * speech/silence, then the tick carrying the audio-clock timestamp.
+ */
+function probe(session: Session, frame: VadFrame): void {
+  const controller = session.controller as unknown as ControllerInternals;
+  controller.handleProbe({
+    type: "vad",
+    speech: frame.speech ?? false,
+    silence: frame.silence ?? false,
+    rmsDb: frame.rmsDb ?? -20,
+    at: frame.at,
+  });
+}
+
+function localView(session: Session): ParticipantView {
+  const view = session.getSnapshot().participants.find(
+    (participant) => participant.isLocal,
+  );
+  if (view === undefined) {
+    throw new Error("the local rider must be in the roster");
+  }
+  return view;
+}
+
+function participantView(
+  session: Session,
+  identity: string,
+): ParticipantView | undefined {
+  return session.getSnapshot().participants.find(
+    (participant) => participant.identity === identity,
+  );
+}
+
+const rejections: unknown[] = [];
+const onRejection = (reason: unknown): void => {
+  rejections.push(reason);
+};
+process.on("unhandledRejection", onRejection);
+
+afterAll(() => {
+  process.off("unhandledRejection", onRejection);
+  for (const [name, value] of savedGlobals) {
+    if (value === undefined) {
+      delete globals[name];
+    } else {
+      globals[name] = value;
+    }
+  }
+  delete (navigator as unknown as { mediaDevices?: unknown }).mediaDevices;
+});
+
+beforeEach(() => {
+  rejections.length = 0;
+  installGlobals();
+});
+
+test("the local rider's microphone view follows the transmit gate", async () => {
+  const harness = createHarness();
+  await harness.session.join();
+  expect(harness.session.getSnapshot().phase).toBe("connected");
+
+  const track = harness.publishCalls[0] as LocalAudioTrack;
+  const controller = harness.session.controller;
+
+  // Joined muted: the gate is armed and nothing is transmitted.
+  expect(controller.getSnapshot()).toMatchObject({
+    state: "Armed",
+    isTransmitting: false,
+  });
+  expect(localView(harness.session).microphoneEnabled).toBe(false);
+
+  // Speech opens the gate: the published track goes live.
+  probe(harness.session, { at: 0, rmsDb: -20, speech: true });
+  await settled();
+  expect(controller.getSnapshot().state).toBe("Open");
+  expect(track.isMuted).toBe(false);
+  expect(localView(harness.session).microphoneEnabled).toBe(true);
+
+  // Silence pauses transmission but the hangover tail is still sent.
+  probe(harness.session, { at: 1_000, rmsDb: -120, silence: true });
+  await settled();
+  expect(machineOf(harness.session).state).toBe("Hangover");
+  expect(localView(harness.session).microphoneEnabled).toBe(true);
+
+  // The hangover expires: the track is muted and the mic icon must go off.
+  probe(harness.session, { at: 1_400, rmsDb: -120 });
+  await settled();
+  expect(machineOf(harness.session).state).toBe("Armed");
+  expect(track.isMuted).toBe(true);
+  expect(localView(harness.session).microphoneEnabled).toBe(false);
+
+  // Manual mute closes an open gate even mid-speech.
+  probe(harness.session, { at: 2_000, rmsDb: -20, speech: true });
+  await settled();
+  expect(localView(harness.session).microphoneEnabled).toBe(true);
+
+  controller.requestMute();
+  await settled();
+  expect(controller.getSnapshot()).toMatchObject({
+    state: "ManualMuted",
+    isMuted: true,
+    isTransmitting: false,
+  });
+  expect(track.isMuted).toBe(true);
+  expect(localView(harness.session).microphoneEnabled).toBe(false);
+
+  // Unmuting re-arms the gate without transmitting on its own.
+  controller.requestUnmute();
+  await settled();
+  expect(machineOf(harness.session).state).toBe("Armed");
+  expect(localView(harness.session).microphoneEnabled).toBe(false);
+
+  await harness.session.dispose();
+  expect(rejections).toHaveLength(0);
+});
+
+test("a remote rider's microphone view mirrors isMicrophoneEnabled", async () => {
+  const harness = createHarness();
+  await harness.session.join();
+
+  const remote = new FakeRemoteParticipant("remote-1", "Mira", false);
+  harness.session.room.remoteParticipants.set(
+    remote.identity,
+    remote as unknown as RemoteParticipant,
+  );
+  emitRoomEvent(harness.session, RoomEvent.ParticipantConnected, remote);
+  await settled();
+
+  const view = (): ParticipantView | undefined =>
+    participantView(harness.session, "remote-1");
+
+  expect(view()?.name).toBe("Mira");
+  expect(view()?.isLocal).toBe(false);
+  expect(view()?.microphoneEnabled).toBe(false);
+
+  // The local gate must not leak into a remote rider's row.
+  probe(harness.session, { at: 0, rmsDb: -20, speech: true });
+  await settled();
+  expect(localView(harness.session).microphoneEnabled).toBe(true);
+  expect(view()?.microphoneEnabled).toBe(false);
+
+  // The roster mirrors the remote publication, not the local gate.
+  remote.setMicrophoneEnabled(true);
+  emitRoomEvent(harness.session, RoomEvent.TrackUnmuted, remote);
+  await settled();
+  expect(view()?.microphoneEnabled).toBe(true);
+
+  remote.setMicrophoneEnabled(false);
+  emitRoomEvent(harness.session, RoomEvent.TrackMuted, remote);
+  await settled();
+  expect(view()?.microphoneEnabled).toBe(false);
+
+  // The local rider's row still follows its own gate.
+  expect(localView(harness.session).microphoneEnabled).toBe(true);
+
+  await harness.session.dispose();
+  expect(rejections).toHaveLength(0);
+});

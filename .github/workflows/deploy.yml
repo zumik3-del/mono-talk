@@ -1,11 +1,15 @@
 name: Deploy
 
 # Manual deploys only: production is one VPS and rollouts are deliberate.
+# The VPS pulls prebuilt images from GHCR; it never builds.
+#   * sha-<commit>  - immutable tag published by CI for that commit
+#   * latest        - moving tag, retargeted by every push to main
+# Rollback: re-run this workflow with the previous sha tag.
 on:
   workflow_dispatch:
     inputs:
       image_tag:
-        description: Image tag to run on the VPS (MONO_TALK_TAG)
+        description: Image tag to run on the VPS (MONO_TALK_TAG), e.g. sha-<commit> or latest
         required: true
         default: latest
         type: string
@@ -19,12 +23,23 @@ concurrency:
 
 jobs:
   deploy:
-    name: docker compose pull + up -d
+    name: registry login, pull the tag, up -d
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment:
       name: production
     steps:
+      - name: Validate the image tag
+        env:
+          IMAGE_TAG: ${{ inputs.image_tag }}
+        run: |
+          set -euo pipefail
+          # The input reaches a remote shell, so allow only a legal docker tag.
+          if ! [[ "$IMAGE_TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$ ]]; then
+            echo "::error::image_tag '$IMAGE_TAG' is not a valid docker tag"
+            exit 1
+          fi
+
       - name: Configure SSH
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
@@ -35,15 +50,59 @@ jobs:
           chmod 600 "$HOME/.ssh/id_ed25519"
           ssh-keyscan -H "$DEPLOY_HOST" >> "$HOME/.ssh/known_hosts"
 
-      # NOTE: `docker compose pull` needs the mono-talk-api/web images in a
-      # registry. Publishing images is a later task; until then the VPS builds
-      # from the checkout and this step reports them as already present.
-      - name: Pull images and restart the stack
+      # GHCR packages are private by default; the VPS needs a credential with
+      # read:packages. GHCR_PULL_TOKEN is a classic PAT (`read:packages` only)
+      # and reaches the host on stdin, never in argv or on disk.
+      - name: Log in to GHCR on the VPS
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          GHCR_USER: ${{ secrets.GHCR_PULL_USER }}
+          GHCR_TOKEN: ${{ secrets.GHCR_PULL_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${GHCR_USER:-}" ] || [ -z "${GHCR_TOKEN:-}" ]; then
+            echo "::error::Set the GHCR_PULL_USER and GHCR_PULL_TOKEN secrets (PAT with read:packages)."
+            exit 1
+          fi
+          printf '%s' "$GHCR_TOKEN" | ssh -i "$HOME/.ssh/id_ed25519" "$DEPLOY_USER@$DEPLOY_HOST" \
+            "docker login ghcr.io --username '$GHCR_USER' --password-stdin"
+
+      # Pull before touching the running stack: a missing tag, an expired token
+      # or an unpublished package fails this step, and the next step never runs.
+      - name: Pull the selected tag
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
           DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
           IMAGE_TAG: ${{ inputs.image_tag }}
         run: |
+          set -euo pipefail
           ssh -i "$HOME/.ssh/id_ed25519" "$DEPLOY_USER@$DEPLOY_HOST" \
-            "cd '$DEPLOY_PATH' && MONO_TALK_TAG='$IMAGE_TAG' docker compose pull && MONO_TALK_TAG='$IMAGE_TAG' docker compose up -d --remove-orphans"
+            "cd '$DEPLOY_PATH' && MONO_TALK_TAG='$IMAGE_TAG' sh -s" <<'REMOTE'
+          set -eu
+          # By service, so the tag and image names come from the host's
+          # docker-compose.yml instead of being restated here. stdin is
+          # detached because this script itself arrives on stdin.
+          docker compose pull api web </dev/null
+          for service in api web; do
+            image=$(docker compose config --images | grep -E "/mono-talk-${service}:" | head -n 1)
+            if [ -z "$image" ]; then
+              echo "no image resolved for service $service" >&2
+              exit 1
+            fi
+            docker image inspect "$image" >/dev/null
+            echo "pulled $image"
+          done
+          REMOTE
+
+      - name: Restart the stack on the selected tag
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+          IMAGE_TAG: ${{ inputs.image_tag }}
+        run: |
+          set -euo pipefail
+          ssh -i "$HOME/.ssh/id_ed25519" "$DEPLOY_USER@$DEPLOY_HOST" \
+            "cd '$DEPLOY_PATH' && MONO_TALK_TAG='$IMAGE_TAG' docker compose up -d --remove-orphans"

@@ -9,6 +9,7 @@ import {
   type AdminUserEntry,
 } from "../api/auth";
 import { ApiRequestError } from "../api/client";
+import { ProfileButton } from "../components/ProfileButton";
 import {
   errorMessageKey,
   useI18n,
@@ -133,9 +134,6 @@ export function AdminScreen({ me, onLogout, onNavigate }: AdminScreenProps) {
               {t("adminTitle")}
             </h1>
             <p className="text-sm text-slate-400">{t("adminSubtitle")}</p>
-            <p className="mt-1 text-xs text-slate-500">
-              {t("signedInAs", { email: me.user.email })}
-            </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -147,13 +145,11 @@ export function AdminScreen({ me, onLogout, onNavigate }: AdminScreenProps) {
             >
               {t("navHome")}
             </button>
-            <button
-              type="button"
-              onClick={onLogout}
-              className="rounded-md border border-slate-700 px-2 py-1 text-xs text-slate-300"
-            >
-              {t("logout")}
-            </button>
+            <ProfileButton
+              me={me}
+              onLogout={onLogout}
+              onNavigate={onNavigate}
+            />
           </div>
         </header>
 
@@ -306,10 +302,6 @@ export function AdminScreen({ me, onLogout, onNavigate }: AdminScreenProps) {
             </ul>
           )}
         </section>
-
-        <footer className="mt-auto text-center text-xs text-slate-600">
-          {t("footerNote")}
-        </footer>
       </main>
     </div>
   );

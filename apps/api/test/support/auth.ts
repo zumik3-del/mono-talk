@@ -16,6 +16,7 @@ import type {
   RevocationHook,
   RevocationTarget,
 } from "../../src/auth/revocation";
+import type { RoomsOverrides } from "../../src/rooms";
 import { silentLogger } from "../../src/logging";
 import { createMigratedDatabase } from "./database";
 
@@ -28,10 +29,16 @@ import { createMigratedDatabase } from "./database";
  * builds the real `jose` verifier (the JWKS fetch is stubbed per test).
  */
 export const T0 = Date.UTC(2026, 10, 30, 10, 0, 0);
-export const APP_ORIGIN = "http://localhost:5173";
+/**
+ * Deployment-strength fixtures: the harness enables the test-only dev login in
+ * many suites, which makes an https origin and a 32+ char salt mandatory
+ * regardless of NODE_ENV. Keeping one set keeps every suite on the same
+ * configuration and exercises the guarded path.
+ */
+export const APP_ORIGIN = "https://localhost:5173";
 export const ADMIN_EMAIL = "admin@example.com";
 export const TEST_IP = "203.0.113.5";
-export const TEST_SALT = "test-salt";
+export const TEST_SALT = "0123456789abcdef0123456789abcdef";
 
 export class TestClock {
   constructor(public current: number = T0) {}
@@ -107,6 +114,31 @@ export interface Harness {
   cleanup(): void;
 }
 
+export interface HarnessLiveKitEnv {
+  readonly url?: string;
+  readonly apiKey?: string;
+  readonly apiSecret?: string;
+}
+
+/**
+ * Opt-in `DEV_LOGIN_EMAIL`/`DEV_LOGIN_PASSWORD` values for the test-only login.
+ * `second` additionally sets `DEV_LOGIN_SECOND_EMAIL`/`DEV_LOGIN_SECOND_PASSWORD`.
+ */
+export interface HarnessDevLoginEnv {
+  readonly email?: string;
+  readonly password?: string;
+  readonly second?: {
+    readonly email: string;
+    readonly password: string;
+  };
+}
+
+/** Opt-in Google OAuth credentials; `null` leaves `GOOGLE_*` unset. */
+export interface HarnessGoogleEnv {
+  readonly clientId: string;
+  readonly clientSecret: string;
+}
+
 export interface HarnessOptions {
   readonly adminEmail?: string;
   readonly appOrigin?: string;
@@ -115,6 +147,27 @@ export interface HarnessOptions {
   readonly google?: FakeGoogle;
   readonly verifier?: FakeVerifier;
   readonly revocation?: FakeRevocation;
+  /** LiveKit service/verifier fakes for the rooms plugin (no network). */
+  readonly rooms?: RoomsOverrides;
+  /**
+   * Leave `auth.revocation` unset so app.ts builds the real
+   * `createLiveKitRevocationHook` over the injected rooms LiveKit service.
+   */
+  readonly useRealRevocation?: boolean;
+  /** LiveKit credentials for `config.livekit` (token adapter, guard tests). */
+  readonly livekitEnv?: HarnessLiveKitEnv;
+  /**
+   * Google OAuth credentials for `config.google`; defaults to the test client
+   * pair and `null` leaves both `GOOGLE_*` variables unset.
+   */
+  readonly googleEnv?: HarnessGoogleEnv | null;
+  /**
+   * Opt-in test-only local login (`DEV_LOGIN_EMAIL`/`DEV_LOGIN_PASSWORD`, plus
+   * the optional `DEV_LOGIN_SECOND_*` pair). Omitted (the default) leaves the
+   * feature disabled, exactly like production without those variables;
+   * process.env is never touched.
+   */
+  readonly devLogin?: HarnessDevLoginEnv | null;
   /** Exact paths that skip the global CSRF Origin check. */
   readonly csrfExemptPaths?: readonly string[];
   /**
@@ -128,13 +181,49 @@ export function createHarness(options: HarnessOptions = {}): Harness {
   const temp = createMigratedDatabase();
   const adminEmail = options.adminEmail ?? ADMIN_EMAIL;
   const appOrigin = options.appOrigin ?? APP_ORIGIN;
+  const livekitEnv = options.livekitEnv ?? {};
+  const googleEnv =
+    options.googleEnv === null
+      ? null
+      : options.googleEnv ?? {
+          clientId: "test-client",
+          clientSecret: "test-secret",
+        };
+  const devLoginEnv = options.devLogin ?? null;
   const config = loadConfig({
     NODE_ENV: "test",
     ADMIN_EMAIL: adminEmail,
     APP_ORIGIN: appOrigin,
     SESSION_IP_SALT: TEST_SALT,
-    GOOGLE_CLIENT_ID: "test-client",
-    GOOGLE_CLIENT_SECRET: "test-secret",
+    ...(googleEnv === null
+      ? {}
+      : {
+          GOOGLE_CLIENT_ID: googleEnv.clientId,
+          GOOGLE_CLIENT_SECRET: googleEnv.clientSecret,
+        }),
+    ...(devLoginEnv === null
+      ? {}
+      : {
+          ...(devLoginEnv.email === undefined
+            ? {}
+            : { DEV_LOGIN_EMAIL: devLoginEnv.email }),
+          ...(devLoginEnv.password === undefined
+            ? {}
+            : { DEV_LOGIN_PASSWORD: devLoginEnv.password }),
+          ...(devLoginEnv.second === undefined
+            ? {}
+            : {
+                DEV_LOGIN_SECOND_EMAIL: devLoginEnv.second.email,
+                DEV_LOGIN_SECOND_PASSWORD: devLoginEnv.second.password,
+              }),
+        }),
+    ...(livekitEnv.url === undefined ? {} : { LIVEKIT_URL: livekitEnv.url }),
+    ...(livekitEnv.apiKey === undefined
+      ? {}
+      : { LIVEKIT_API_KEY: livekitEnv.apiKey }),
+    ...(livekitEnv.apiSecret === undefined
+      ? {}
+      : { LIVEKIT_API_SECRET: livekitEnv.apiSecret }),
   });
   ensureAdminBootstrap(temp.handle.db, config.adminEmail ?? adminEmail, new Date(T0));
 
@@ -148,14 +237,16 @@ export function createHarness(options: HarnessOptions = {}): Harness {
     uptime: () => 0,
     database: temp.handle,
     config,
+    logger,
     ...(options.csrfExemptPaths === undefined
       ? {}
       : { csrfExemptPaths: options.csrfExemptPaths }),
+    ...(options.rooms === undefined ? {} : { rooms: options.rooms }),
     auth: {
       clock,
       google,
-      revocation,
       logger,
+      ...(options.useRealRevocation ? {} : { revocation }),
       ...(options.useProductionVerifier ? {} : { idTokenVerifier: verifier }),
     },
   });
@@ -321,6 +412,38 @@ export async function finishLogin(
   }
 
   return h.app.handle(new Request(target.toString(), { headers }));
+}
+
+/** Default credentials for the test-only local login. */
+export const DEV_LOGIN_EMAIL = "dev@example.com";
+export const DEV_LOGIN_PASSWORD = "dev-password-1";
+/** Optional second test-only local login account (two-device calls). */
+export const DEV_LOGIN_SECOND_EMAIL = "dev2@example.com";
+export const DEV_LOGIN_SECOND_PASSWORD = "dev-password-2";
+
+export interface DevLoginOptions {
+  email?: string;
+  password?: string;
+  ip?: string;
+  /** `null` sends no Origin header; defaults to the configured app origin. */
+  origin?: string | null;
+}
+
+/** `POST /auth/dev-login` through the production CSRF layer. */
+export function postDevLogin(
+  h: Harness,
+  options: DevLoginOptions = {},
+): Promise<Response> {
+  return mutate(h, "/auth/dev-login", {
+    method: "POST",
+    origin:
+      options.origin === undefined ? h.config.appOrigin : options.origin,
+    body: {
+      email: options.email ?? DEV_LOGIN_EMAIL,
+      password: options.password ?? DEV_LOGIN_PASSWORD,
+    },
+    ...(options.ip === undefined ? {} : { ip: options.ip }),
+  });
 }
 
 export interface LoginResult {

@@ -1,13 +1,24 @@
-import { useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import type { MeResponse } from "@mono-talk/shared";
 import { fetchMe, logout } from "./api/auth";
 import { ApiRequestError } from "./api/client";
 import { AuthShell } from "./components/AuthShell";
 import { useI18n } from "./i18n";
 import { AdminScreen } from "./screens/AdminScreen";
-import { HomeScreen } from "./screens/HomeScreen";
 import { LoginScreen } from "./screens/LoginScreen";
 import { NoAccessScreen } from "./screens/NoAccessScreen";
+import { RoomsScreen } from "./screens/RoomsScreen";
+
+/**
+ * LiveKit and the media pipeline are only needed inside a call, so the room
+ * screen is split out of the initial bundle (the login/admin shell stays
+ * small). Vite emits a separate chunk on first navigation to `/rooms/:id`.
+ */
+const RoomScreen = lazy(() =>
+  import("./screens/RoomScreen").then((module) => ({
+    default: module.RoomScreen,
+  })),
+);
 
 type AuthState =
   | { readonly kind: "loading" }
@@ -40,6 +51,19 @@ function usePathname(): [string, (next: string) => void] {
   }, []);
 
   return [pathname, navigate];
+}
+
+/** Extracts the room id from `/rooms/:roomId`. */
+function matchRoomId(pathname: string): string | null {
+  const match = /^\/rooms\/([^/]+)\/?$/.exec(pathname);
+  if (match === null) {
+    return null;
+  }
+  try {
+    return decodeURIComponent(match[1] ?? "");
+  } catch {
+    return null;
+  }
 }
 
 function ForbiddenScreen({
@@ -129,7 +153,9 @@ export function App() {
       auth.kind === "authenticated" &&
       (pathname === "/login" || pathname === "/no-access")
     ) {
-      navigate("/");
+      navigate("/rooms");
+    } else if (auth.kind === "authenticated" && pathname === "/") {
+      navigate("/rooms");
     }
   }, [auth.kind, pathname, navigate]);
 
@@ -185,7 +211,7 @@ export function App() {
       return (
         <ForbiddenScreen
           onBack={() => {
-            navigate("/");
+            navigate("/rooms");
           }}
           onLogout={requestLogout}
         />
@@ -200,8 +226,28 @@ export function App() {
     );
   }
 
+  const roomId = matchRoomId(pathname);
+  if (roomId !== null) {
+    return (
+      <Suspense
+        fallback={
+          <AuthShell>
+            <p className="text-sm text-slate-400">{t("healthLoading")}</p>
+          </AuthShell>
+        }
+      >
+        <RoomScreen
+          roomId={roomId}
+          me={auth.me}
+          onLogout={requestLogout}
+          onNavigate={navigate}
+        />
+      </Suspense>
+    );
+  }
+
   return (
-    <HomeScreen
+    <RoomsScreen
       me={auth.me}
       onLogout={requestLogout}
       onNavigate={navigate}

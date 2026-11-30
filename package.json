@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Android-first push-to-talk voice PWA (skeleton)",
+  "description": "Android-first hands-free voice PWA for group rides",
   "workspaces": [
     "apps/*",
     "packages/*"
@@ -17,5 +17,8 @@
     "typecheck": "bun run --filter '*' typecheck",
     "test": "bun test",
     "migrate": "bun run --cwd apps/api migrate"
+  },
+  "devDependencies": {
+    "@happy-dom/global-registrator": "^21.0.4"
   }
 }

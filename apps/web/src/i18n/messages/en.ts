@@ -6,11 +6,8 @@
  */
 export const enMessages = {
   appName: "Mono Talk",
-  tagline: "Push-to-talk voice for group rides",
   languageLabel: "Language",
   switchTo: "Switch language to {language}",
-  pttLabel: "Push to talk",
-  pttHint: "Voice is not wired up yet - this is the skeleton build.",
   healthTitle: "API status",
   healthLoading: "Checking the API...",
   healthError: "API is unreachable",
@@ -20,12 +17,14 @@ export const enMessages = {
   healthUptime: "Uptime",
   uptimeSeconds: "{seconds} s",
   uptimeWithMinutes: "{minutes} min {seconds} s",
-  footerNote: "Skeleton build: rooms and audio are still to come.",
 
-  signedInAs: "Signed in as {email}",
   logout: "Log out",
   navAdmin: "Admin",
-  navHome: "Home",
+  navHome: "Rooms",
+  profileTitle: "Profile",
+  profileRoleAdmin: "Admin",
+  profileRoleRider: "Rider",
+  profileClose: "Close",
   loadingSession: "Checking your session...",
   sessionError: "Could not check the session.",
   retry: "Retry",
@@ -74,6 +73,63 @@ export const enMessages = {
   adminActionError: "The action failed. Try again.",
   adminEmptyUsers: "Nobody has signed in yet.",
 
+  roomsTitle: "Rooms",
+  roomsEmpty: "No open rooms yet. Create the first one.",
+  roomsLoadError: "Could not load the rooms.",
+  roomCreateTitle: "Create a room",
+  roomCreateLabel: "Room name",
+  roomCreatePlaceholder: "Sunday ride",
+  roomCreateButton: "Create room",
+  roomCreateError: "Could not create the room.",
+
+  roomLoadError: "Could not load the room.",
+  roomClosed: "This room is closed.",
+
+  callConnecting: "Joining...",
+  callTalking: "Talking",
+  callListening: "Listening",
+  callAutoMuted: "Auto-muted",
+  callMuted: "Muted",
+  callReconnecting: "Reconnecting...",
+  callError: "Microphone problem",
+  callSuspended: "Paused",
+  callMute: "Mute",
+  callUnmute: "Unmute",
+  callLeave: "Leave",
+  callParticipants: "Riders",
+  callYou: "you",
+  micOn: "Microphone on",
+  micOff: "Microphone off",
+  callNoParticipants: "Nobody else is here yet.",
+  callScreenOffWarning:
+    "Screen-off operation is best effort. If the phone suspends the microphone, transmission stops - keep the screen on if you can.",
+  callWakeLockNote:
+    "This browser has no screen wake lock. Keep the screen on or the system may pause the microphone.",
+  callReconnectBanner: "Connection lost. Reconnecting ({attempt}/{max})...",
+  callReconnectFailed:
+    "Could not reconnect after several attempts. Check your network.",
+  callRetry: "Retry",
+  callDuplicate: "This room was opened on another device.",
+  callDuplicateHint: "Only one device per rider can be in a call.",
+  callRemoved: "You are no longer in this room.",
+  callRemovedHint: "The room was closed or you were removed by the owner.",
+  callLeft: "You left the room.",
+  callPermissionTitle: "Microphone blocked",
+  callPermissionHint:
+    "Allow microphone access for this site, then retry the join.",
+  callDeviceTitle: "Microphone unavailable",
+  callDeviceHint:
+    "The microphone was disconnected or is busy. Reconnect it, then retry.",
+  callUnsupportedTitle: "Audio is not supported here",
+  callUnsupportedHint:
+    "This browser cannot run the voice pipeline. Use Chrome on Android or desktop Chromium.",
+  callAudioBlocked: "Tap to enable sound.",
+  callEnableAudio: "Enable sound",
+
+  participantsOne: "{count} rider",
+  participantsFew: "{count} riders",
+  participantsMany: "{count} riders",
+
   "errors.VALIDATION_FAILED": "Check the entered values.",
   "errors.UNAUTHENTICATED": "Sign in to continue.",
   "errors.NOT_ALLOWED": "This email is not on the allowlist.",
@@ -86,6 +142,16 @@ export const enMessages = {
   "errors.RATE_LIMITED": "Too many requests. Wait a moment and retry.",
   "errors.UPSTREAM_UNAVAILABLE": "The voice server is unavailable.",
   "errors.INTERNAL": "Something went wrong.",
+
+  // Test-only local login (DEV_LOGIN_EMAIL/DEV_LOGIN_PASSWORD), non-production.
+  loginEmailLabel: "Email",
+  loginPasswordLabel: "Password",
+  loginLocalButton: "Sign in",
+  loginLocalHint:
+    "Local test sign-in: the email must be on the allowlist. This form is disabled in production.",
+  loginOr: "or",
+  loginError_bad_credentials: "Wrong email or password.",
+  loginError_dev_disabled: "Local sign-in is not enabled on this server.",
 } as const;
 
 export type MessageKey = keyof typeof enMessages;
