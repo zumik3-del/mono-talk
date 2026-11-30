@@ -13,11 +13,15 @@ services:
     image: mono-talk-api:${MONO_TALK_TAG:-latest}
     restart: unless-stopped
     environment:
+      # Both containers read the same switch, so the API and LiveKit cannot end
+      # up in different modes. The default matches the image's own default;
+      # development is for a local stack with the devkey/secret credentials.
+      NODE_ENV: ${NODE_ENV:-production}
       HOST: 0.0.0.0
       PORT: "3000"
       DATABASE_PATH: /data/mono-talk.db
       LOG_LEVEL: ${LOG_LEVEL:-info}
-      # Required in production (the image sets NODE_ENV=production): auth and
+      # Required in production (NODE_ENV=production): auth and
       # CSRF checks cannot run without them. See .env.example.
       ADMIN_EMAIL: ${ADMIN_EMAIL:?ADMIN_EMAIL must be set}
       APP_ORIGIN: ${APP_ORIGIN:?APP_ORIGIN must be set}
@@ -30,7 +34,8 @@ services:
       # No default: production must state it (design §7.5).
       LIVEKIT_URL: ${LIVEKIT_URL:?LIVEKIT_URL must be set (ws://livekit:7880)}
       # Required. The API refuses the devkey/secret defaults and any secret
-      # shorter than 32 characters when NODE_ENV=production (the image default).
+      # shorter than 32 characters when NODE_ENV=production (the compose
+      # default).
       LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:?LIVEKIT_API_KEY must be set}
       LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:?LIVEKIT_API_SECRET must be set}
     volumes:
@@ -93,27 +98,34 @@ services:
     # because LiveKit does not expand env vars in its YAML (design §7.5).
     entrypoint: ["/bin/sh", "/etc/livekit/entrypoint.sh"]
     environment:
+      # Same value the API gets. entrypoint.sh refuses the development
+      # key/secret and secrets under 32 characters when this is production, so a
+      # copied .env cannot start a reachable SFU with publicly known keys.
+      NODE_ENV: ${NODE_ENV:-production}
       # API key pairs the server authenticates with. Required: the API refuses
-      # the devkey/secret defaults when NODE_ENV=production.
+      # the devkey/secret defaults in production.
       LIVEKIT_KEYS: "${LIVEKIT_API_KEY:?LIVEKIT_API_KEY must be set}: ${LIVEKIT_API_SECRET:?LIVEKIT_API_SECRET must be set}"
       # Read by entrypoint.sh to render webhook.api_key; it must be the same
       # key the API signs its server calls with. The secret is deliberately not
-      # needed here (it stays in LIVEKIT_KEYS) and never reaches the yaml.
+      # rendered into the yaml; it is exported as its own variable only so the
+      # start-up guard can inspect it (it already reaches the container inside
+      # LIVEKIT_KEYS).
       LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:?LIVEKIT_API_KEY must be set}
+      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:?LIVEKIT_API_SECRET must be set}
       APP_ORIGIN: ${APP_ORIGIN:?APP_ORIGIN must be set}
     volumes:
       - ./deploy/livekit/livekit.yaml:/etc/livekit/livekit.yaml:ro
       - ./deploy/livekit/entrypoint.sh:/etc/livekit/entrypoint.sh:ro
       - ./deploy/livekit/render.awk:/etc/livekit/render.awk:ro
-    # The browser reaches signalling through nginx at /rtc; these ports carry
-    # the WebRTC media transport (TCP fallback and UDP mux) directly, which
-    # cannot sit behind the HTTP proxy.
+    # Signalling (7880) is NOT published: nginx reaches it as livekit:7880 over
+    # the compose network. Only the WebRTC media transport (TCP fallback and UDP
+    # mux) is public, because it cannot sit behind the HTTP proxy.
     ports:
-      - "7880:7880"
       - "7881:7881"
       - "7882:7882/udp"
     healthcheck:
       # LiveKit answers GET / with 200 OK once the node is ready (busybox wget).
+      # Runs inside the container, so the unpublished 7880 is reachable.
       test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:7880/ || exit 1"]
       interval: 30s
       timeout: 5s

@@ -86,14 +86,16 @@ Environment variables are read by the API (names exported from
 | `LIVEKIT_API_KEY` | - | LiveKit key; also signs room webhooks |
 | `LIVEKIT_API_SECRET` | - | LiveKit secret (32+ chars in production) |
 
-Compose-level variables live in `.env` (see `.env.example`): `HTTP_PORT`,
-`MONO_TALK_TAG`, `LOG_LEVEL`, `LIVEKIT_URL`, `LIVEKIT_API_KEY`,
-`LIVEKIT_API_SECRET`.
+Compose-level variables live in `.env` (see `.env.example`): `NODE_ENV`,
+`HTTP_PORT`, `MONO_TALK_TAG`, `LOG_LEVEL`, `LIVEKIT_URL`, `LIVEKIT_API_KEY`,
+`LIVEKIT_API_SECRET`. `NODE_ENV` is passed to both the `api` and `livekit`
+containers and defaults to `production`; only `development` lets the
+development LiveKit credentials start.
 
 `LIVEKIT_API_KEY=devkey` / `LIVEKIT_API_SECRET=secret` are **local development
-values**; the production image refuses them, and refuses a secret shorter than
-32 characters, so replace them (and set `LIVEKIT_URL` explicitly) before
-exposing the server.
+values**; in production both the API and the LiveKit container refuse them (and
+the container also refuses a secret shorter than 32 characters), so replace them
+(and set `LIVEKIT_URL` explicitly) before exposing the server.
 
 ## Docker Compose
 
@@ -106,10 +108,10 @@ docker compose up --build
 | --- | --- | --- | --- |
 | `web` | nginx + static PWA | `${HTTP_PORT:-80}` -> 80 | 64M |
 | `api` | Bun bundle | internal 3000 | 150M |
-| `livekit` | `livekit/livekit-server:v1.13.11` | 7880, 7881, 7882/udp | 350M |
+| `livekit` | `livekit/livekit-server:v1.13.11` | 7881/tcp, 7882/udp (7880 internal only) | 350M |
 
 - `web` serves the PWA, proxies `/api/` to `api:3000` and proxies `/rtc` (the
-  LiveKit signalling WebSocket) to `livekit:7880`.
+  LiveKit signalling WebSocket) to `livekit:7880` over the compose network.
 - `api` runs migrations on start (`apps/api/docker-entrypoint.sh`) and keeps
   SQLite in the `api-data` volume.
 - `livekit` runs from `deploy/livekit/livekit.yaml`, a template rendered at
@@ -119,7 +121,21 @@ docker compose up --build
   env vars in its YAML). Rooms are only created by the API (`auto_create:
   false`), and the browser reaches signalling at `wss://<APP_ORIGIN>/rtc`,
   proxied by nginx.
+- Only the WebRTC media transport is published: 7881/tcp (TCP fallback) and
+  7882/udp (UDP mux). Signalling on 7880 stays on the compose network; browsers
+  reach it through nginx.
+- `NODE_ENV` is passed to both `api` and `livekit` from `.env` and defaults to
+  `production`. In production the API and the container start-up script refuse
+  the development key/secret (`deploy/livekit/entrypoint.sh`, mirroring the API
+  guard), so `cp .env.example .env && docker compose up` cannot start a
+  reachable SFU with publicly known keys.
 - All services have healthchecks and restart policies.
+
+To run the whole stack locally with the development credentials, copy
+`.env.example` to `.env` and set `NODE_ENV=development` there (or run
+`NODE_ENV=development docker compose up --build`); that is the only
+configuration in which `devkey` / `secret` start. Without Docker, `bun run dev`
+runs the API and Vite directly and never needs LiveKit or `NODE_ENV`.
 
 ## Deployment prerequisites
 
@@ -127,8 +143,10 @@ docker compose up --build
 2. The repository checkout on the VPS (e.g. `/opt/mono-talk`), with a `.env`
    containing real secrets, and the `deploy/livekit/` files present (they are
    bind-mounted into the livekit container).
-3. DNS for the app domain, ports 80 open; 443 (TLS + TURN) and 7881/7882 are
-   needed before voice works - see the commented nginx `stream` block.
+3. DNS for the app domain, ports 80 open; 443 (TLS + TURN) and 7881/tcp +
+   7882/udp are needed before voice works - see the commented nginx `stream`
+   block. Those are the only ports the stack publishes; 7880 (signalling) is
+   never reachable from outside the compose network.
 4. **Image publishing is not implemented yet.** `deploy.yml` runs
    `docker compose pull`, which needs `mono-talk-api`/`mono-talk-web` in a
    registry; until then build on the VPS with `docker compose up -d --build`.
