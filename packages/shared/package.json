@@ -11,6 +11,9 @@
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
+  "dependencies": {
+    "@sinclair/typebox": "0.34.52"
+  },
   "devDependencies": {
     "typescript": "5.9.3"
   }

@@ -1,6 +1,7 @@
 import { createApp } from "./app";
 import { ConfigError, loadConfig } from "./config";
 import type { ApiConfig } from "./config";
+import { ensureAdminBootstrap } from "./db/bootstrap";
 import { openDatabase } from "./db/client";
 import { APP_VERSION } from "./version";
 
@@ -19,9 +20,23 @@ function readConfigOrExit(): ApiConfig {
 function main(): void {
   const config = readConfigOrExit();
   const database = openDatabase(config.databasePath);
+
+  if (config.adminEmail === null) {
+    console.warn("[api] ADMIN_EMAIL is not set; skipping admin bootstrap");
+  } else {
+    const bootstrap = ensureAdminBootstrap(database.db, config.adminEmail);
+    console.log(
+      `[api] admin bootstrap: allowlist row ${
+        bootstrap.allowlistInserted ? "inserted" : "present"
+      }, ${bootstrap.usersChecked} user row(s) checked`,
+    );
+  }
+
   const app = createApp({
     version: APP_VERSION,
     uptime: () => process.uptime(),
+    database,
+    config,
   });
 
   app.listen({ hostname: config.host, port: config.port });

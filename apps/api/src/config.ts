@@ -26,6 +26,8 @@ export interface ApiConfig {
   /** Absolute or cwd-relative path of the SQLite file. */
   readonly databasePath: string;
   readonly logLevel: LogLevel;
+  /** Lowercased ADMIN_EMAIL; null outside production when unset (bootstrap skipped). */
+  readonly adminEmail: string | null;
   readonly livekit: LiveKitConfig;
 }
 
@@ -107,6 +109,25 @@ function readLiveKitConfig(env: Environment): LiveKitConfig {
   return { url, apiKey, apiSecret };
 }
 
+function readAdminEmail(env: Environment): string | null {
+  const raw = readString(env, CONFIG_KEYS.adminEmail);
+  const adminEmail = raw === null ? null : raw.toLowerCase();
+
+  // Production has no safe default for the single admin: a missing value
+  // would silently leave the allowlist without its bootstrap row.
+  if (
+    adminEmail === null &&
+    readString(env, CONFIG_KEYS.nodeEnv) === "production"
+  ) {
+    throw new ConfigError(
+      CONFIG_KEYS.adminEmail,
+      `is required when ${CONFIG_KEYS.nodeEnv}=production`,
+    );
+  }
+
+  return adminEmail;
+}
+
 /** Parses and validates configuration from the given environment. */
 export function loadConfig(env: Environment = process.env): ApiConfig {
   return Object.freeze({
@@ -115,6 +136,7 @@ export function loadConfig(env: Environment = process.env): ApiConfig {
     databasePath:
       readString(env, CONFIG_KEYS.databasePath) ?? DEFAULTS.databasePath,
     logLevel: readLogLevel(env),
+    adminEmail: readAdminEmail(env),
     livekit: Object.freeze(readLiveKitConfig(env)),
   });
 }
