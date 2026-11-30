@@ -1,17 +1,24 @@
 import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import type { BunSQLiteDatabase } from "drizzle-orm/bun-sqlite";
 import { Elysia } from "elysia";
+import { Type } from "@sinclair/typebox";
 import {
   ApiError,
   CreateRoomRequestSchema,
+  JoinResponseSchema,
   MAX_PARTICIPANTS,
   OCCUPANCY_CACHE_TTL_MS,
   RATE_LIMITS,
   RenameRoomRequestSchema,
   ROOM_NAME_MAX_LENGTH,
   ROOM_NAME_MIN_LENGTH,
+  RoomDetailSchema,
+  RoomMemberSummarySchema,
+  RoomSummarySchema,
   type JoinResponse,
   type Participant,
+  type RoomDetail,
+  type RoomMemberSummary,
   type RoomSummary,
 } from "@mono-talk/shared";
 import type { ApiConfig } from "../config";
@@ -60,22 +67,6 @@ export type {
 export const LIVEKIT_WEBHOOK_PATH = "/livekit/webhook";
 
 export type RoomRow = typeof rooms.$inferSelect;
-
-/** Roster entry returned by `GET /rooms/:roomId/members`. */
-export interface RoomMemberSummary {
-  readonly userId: string;
-  readonly name: string;
-  readonly pictureUrl: string | null;
-  readonly role: "owner" | "member";
-  readonly joinedAt: string;
-  readonly lastSeenAt: string | null;
-}
-
-/** `GET /rooms/:roomId` body: the summary plus the live participant list. */
-export interface RoomDetail {
-  readonly room: RoomSummary;
-  readonly participants: readonly Participant[];
-}
 
 /** Optional overrides app.ts can forward to the rooms plugin (test seams). */
 export interface RoomsOverrides {
@@ -467,7 +458,7 @@ export function roomsRoutes(deps: RoomsRoutesDependencies) {
       return rows.map((room, index) =>
         summary(room, user.id, activeCounts[index] ?? null),
       );
-    })
+    }, { response: Type.Array(RoomSummarySchema) })
     .post(
       "/rooms",
       (context) => {
@@ -502,7 +493,7 @@ export function roomsRoutes(deps: RoomsRoutesDependencies) {
         context.set.status = 201;
         return summary(created, user.id, livekit === null ? null : 0);
       },
-      { body: CreateRoomRequestSchema },
+      { body: CreateRoomRequestSchema, response: { 201: RoomSummarySchema } },
     )
     .get("/rooms/:roomId", async (context) => {
       const { user } = authenticate(context);
@@ -517,7 +508,7 @@ export function roomsRoutes(deps: RoomsRoutesDependencies) {
         ),
         participants: mapped,
       } satisfies RoomDetail;
-    })
+    }, { response: RoomDetailSchema })
     .patch(
       "/rooms/:roomId",
       async (context) => {
@@ -539,7 +530,7 @@ export function roomsRoutes(deps: RoomsRoutesDependencies) {
           await cachedActiveCount(room.id),
         );
       },
-      { body: RenameRoomRequestSchema },
+      { body: RenameRoomRequestSchema, response: RoomSummarySchema },
     )
     .delete("/rooms/:roomId", async (context) => {
       const { user } = authenticate(context);
@@ -673,7 +664,7 @@ export function roomsRoutes(deps: RoomsRoutesDependencies) {
         room: summary(room, user.id, participants.length),
         participants: participants.map(toParticipant),
       } satisfies JoinResponse;
-    })
+    }, { response: JoinResponseSchema })
     .post("/rooms/:roomId/leave", (context) => {
       const { user } = authenticate(context);
       const room = requireRoom(context.params.roomId);
@@ -712,7 +703,7 @@ export function roomsRoutes(deps: RoomsRoutesDependencies) {
         joinedAt: row.joinedAt.toISOString(),
         lastSeenAt: row.lastSeenAt?.toISOString() ?? null,
       }));
-    })
+    }, { response: Type.Array(RoomMemberSummarySchema) })
     .delete("/rooms/:roomId/members/:userId", async (context) => {
       const { user } = authenticate(context);
       const room = requireRoom(context.params.roomId);

@@ -1,10 +1,10 @@
 import { useEffect, useState, type FormEvent } from "react";
+import type { AuthMethodsResponse } from "@mono-talk/shared";
 import { errorMessageKey, useI18n, type MessageKey } from "../i18n";
 import {
   devLogin,
   fetchLoginMethods,
   googleLoginUrl,
-  type LoginMethods,
 } from "../api/auth";
 import { ApiRequestError } from "../api/client";
 import { AuthShell } from "../components/AuthShell";
@@ -18,7 +18,7 @@ const ERROR_KEYS: Readonly<Record<string, MessageKey>> = {
 };
 
 /** Server fallback until `GET /auth/methods` answers: keep the old Google path. */
-const DEFAULT_METHODS: LoginMethods = { google: true, local: false };
+const DEFAULT_METHODS: AuthMethodsResponse = { google: true, local: false };
 
 function readErrorKey(): MessageKey | null {
   const code = new URLSearchParams(globalThis.location.search).get("error");
@@ -57,7 +57,7 @@ export function LoginScreen({ expired }: { expired: boolean }) {
       ? "/"
       : globalThis.location.pathname;
 
-  const [methods, setMethods] = useState<LoginMethods | null>(null);
+  const [methods, setMethods] = useState<AuthMethodsResponse | null>(null);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [localError, setLocalError] = useState<MessageKey | null>(null);

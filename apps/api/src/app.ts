@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { Elysia } from "elysia";
+import { Elysia, ValidationError } from "elysia";
 import {
   ApiError,
   ERROR_HTTP_STATUS,
@@ -188,7 +188,13 @@ export function createApp(deps: AppDependencies) {
         // A parse error happens before `derive` runs, so the id can be absent.
         const id = requestId ?? randomUUID();
         const apiError = error instanceof ApiError ? error : undefined;
-        const errorCode = apiError?.code ?? toErrorCode(code);
+        // A response-schema mismatch is a server contract breach, not client
+        // input: report it as INTERNAL instead of Elysia's default 400.
+        const responseContractBreach =
+          error instanceof ValidationError && error.type === "response";
+        const errorCode =
+          apiError?.code ??
+          (responseContractBreach ? "INTERNAL" : toErrorCode(code));
         if (apiError === undefined && errorCode === "INTERNAL") {
           logger.error("api.unhandled_error", {
             requestId: id,

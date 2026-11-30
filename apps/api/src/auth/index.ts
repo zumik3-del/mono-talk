@@ -5,12 +5,18 @@ import { Elysia } from "elysia";
 import { Type } from "@sinclair/typebox";
 import {
   ApiError,
+  AdminAllowlistEntrySchema,
+  AdminUserEntrySchema,
+  AuthMethodsResponseSchema,
+  MeResponseSchema,
   OAUTH_COOKIE_NAME,
   OAUTH_STATE_TTL_MS,
   RATE_LIMITS,
   REQUEST_ID_HEADER,
   SESSION_COOKIE_NAME,
   type AdminAllowlistEntry,
+  type AdminUserEntry,
+  type AuthMethodsResponse,
   type MeResponse,
 } from "@mono-talk/shared";
 import type { ApiConfig } from "../config";
@@ -90,18 +96,6 @@ export type AuthOverrides = Omit<
   "db" | "config"
 >;
 
-/** Entry of `GET /admin/users`. */
-export interface AdminUserEntry {
-  readonly id: string;
-  readonly email: string;
-  readonly name: string;
-  readonly pictureUrl: string | null;
-  readonly isAdmin: boolean;
-  readonly createdAt: string;
-  readonly lastLoginAt: string | null;
-  readonly sessionCount: number;
-}
-
 const AddAllowlistBody = Type.Object(
   {
     email: Type.String({ minLength: 3, maxLength: 320 }),
@@ -118,12 +112,6 @@ const DevLoginBody = Type.Object(
   },
   { additionalProperties: false },
 );
-
-/** Response of `GET /auth/methods`; tells the login page which forms to render. */
-export interface AuthMethodsResponse {
-  readonly google: boolean;
-  readonly local: boolean;
-}
 
 /**
  * Resolve the peer address used for IP rate limits (design §11.2).
@@ -304,6 +292,7 @@ export function authRoutes(deps: AuthRoutesDependencies) {
           google: config.google.clientId !== null,
           local: config.devLogin !== null,
         }),
+        { response: AuthMethodsResponseSchema },
       )
       // --- OAuth -----------------------------------------------------------
       .get(
@@ -646,7 +635,7 @@ export function authRoutes(deps: AuthRoutesDependencies) {
               currentSession.absoluteExpiresAt.toISOString(),
           },
         }),
-        { requireAuth: true },
+        { requireAuth: true, response: MeResponseSchema },
       )
       // --- Admin: allowlist ------------------------------------------------
       .get(
@@ -681,7 +670,10 @@ export function authRoutes(deps: AuthRoutesDependencies) {
             lastLoginAt: row.lastLoginAt?.toISOString() ?? null,
           }));
         },
-        { requireAdmin: true },
+        {
+          requireAdmin: true,
+          response: Type.Array(AdminAllowlistEntrySchema),
+        },
       )
       .post(
         "/admin/allowlist",
@@ -735,7 +727,11 @@ export function authRoutes(deps: AuthRoutesDependencies) {
             addedBy: { id: currentUser.id, name: currentUser.name },
           } satisfies AdminAllowlistEntry;
         },
-        { requireAdmin: true, body: AddAllowlistBody },
+        {
+          requireAdmin: true,
+          body: AddAllowlistBody,
+          response: { 201: AdminAllowlistEntrySchema },
+        },
       )
       .delete(
         "/admin/allowlist/:email",
@@ -866,7 +862,10 @@ export function authRoutes(deps: AuthRoutesDependencies) {
             sessionCount: countByUser.get(row.id) ?? 0,
           }));
         },
-        { requireAdmin: true },
+        {
+          requireAdmin: true,
+          response: Type.Array(AdminUserEntrySchema),
+        },
       )
       .post(
         "/admin/users/:userId/revoke",

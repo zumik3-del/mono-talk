@@ -2,15 +2,11 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, tes
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { act, createElement, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-
-interface LoginMethods {
-  readonly google: boolean;
-  readonly local: boolean;
-}
+import type { AuthMethodsResponse } from "@mono-talk/shared";
 
 /** Mutable per-test answers for the mocked `/auth` client module. */
 const state: {
-  methods: LoginMethods;
+  methods: AuthMethodsResponse;
   error: Error | null;
   submitted: Array<{ email: string; password: string }>;
 } = {
@@ -20,7 +16,7 @@ const state: {
 };
 
 mock.module("../src/api/auth", () => ({
-  fetchLoginMethods: (): Promise<LoginMethods> =>
+  fetchLoginMethods: (): Promise<AuthMethodsResponse> =>
     Promise.resolve(state.methods),
   devLogin: (email: string, password: string): Promise<void> => {
     state.submitted.push({ email, password });
