@@ -1,0 +1,17 @@
+.git
+.gitignore
+.github
+
+**/node_modules
+**/dist
+apps/web/dev-dist
+
+.env
+.env.*
+data
+*.db
+*.db-*
+
+*.tsbuildinfo
+coverage
+README.md

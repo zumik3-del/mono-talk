@@ -1,0 +1,258 @@
+import {
+  CONFIG_KEYS,
+  LOG_LEVELS,
+  type ConfigKey,
+  type LogLevel,
+} from "@mono-talk/shared";
+
+/**
+ * Typed runtime configuration.
+ *
+ * The environment is the only source of truth; defaults keep local
+ * development and `docker compose config` working without a .env file.
+ */
+export interface LiveKitConfig {
+  /** WebSocket URL of the LiveKit server, e.g. ws://livekit:7880. */
+  readonly url: string | null;
+  /** API key for signing participant tokens (not used yet). */
+  readonly apiKey: string | null;
+  /** API secret for signing participant tokens (not used yet). */
+  readonly apiSecret: string | null;
+}
+
+export interface GoogleConfig {
+  /** OAuth client id; public by design, sent to the browser. */
+  readonly clientId: string | null;
+  /** OAuth client secret; server-only (design §11.1). */
+  readonly clientSecret: string | null;
+}
+
+export interface ApiConfig {
+  readonly host: string;
+  readonly port: number;
+  /** Absolute or cwd-relative path of the SQLite file. */
+  readonly databasePath: string;
+  readonly logLevel: LogLevel;
+  /** Lowercased ADMIN_EMAIL; null outside production when unset (bootstrap skipped). */
+  readonly adminEmail: string | null;
+  /** Public origin of the PWA; Origin/CSRF checks compare against it (design §6.4). */
+  readonly appOrigin: string;
+  /** Salt for hashing IPs and emails before logging (design §11.4). */
+  readonly sessionIpSalt: string;
+  readonly google: GoogleConfig;
+  readonly livekit: LiveKitConfig;
+}
+
+export type Environment = Readonly<Record<string, string | undefined>>;
+
+export class ConfigError extends Error {
+  readonly key: string;
+
+  constructor(key: string, reason: string) {
+    super(`${key}: ${reason}`);
+    this.name = "ConfigError";
+    this.key = key;
+  }
+}
+
+const DEFAULTS = {
+  host: "0.0.0.0",
+  port: 3000,
+  databasePath: "./data/mono-talk.db",
+  logLevel: "info",
+  /** Vite dev server origin; production must set APP_ORIGIN explicitly. */
+  appOrigin: "http://localhost:5173",
+  /** Dev-only salt; production must set SESSION_IP_SALT explicitly. */
+  sessionIpSalt: "mono-talk-dev-salt",
+} as const satisfies {
+  host: string;
+  port: number;
+  databasePath: string;
+  logLevel: LogLevel;
+  appOrigin: string;
+  sessionIpSalt: string;
+};
+
+function isProduction(env: Environment): boolean {
+  return readString(env, CONFIG_KEYS.nodeEnv) === "production";
+}
+
+function readString(env: Environment, key: ConfigKey): string | null {
+  const raw = env[key];
+  if (raw === undefined) {
+    return null;
+  }
+  const trimmed = raw.trim();
+  return trimmed.length === 0 ? null : trimmed;
+}
+
+function readRequired(
+  env: Environment,
+  key: ConfigKey,
+  fallback: string,
+): string {
+  const value = readString(env, key);
+  if (value === null) {
+    if (isProduction(env)) {
+      throw new ConfigError(
+        key,
+        `is required when ${CONFIG_KEYS.nodeEnv}=production`,
+      );
+    }
+    return fallback;
+  }
+  return value;
+}
+
+function readPort(env: Environment): number {
+  const raw = readString(env, CONFIG_KEYS.port);
+  if (raw === null) {
+    return DEFAULTS.port;
+  }
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65535) {
+    throw new ConfigError(
+      CONFIG_KEYS.port,
+      `expected an integer between 1 and 65535, got "${raw}"`,
+    );
+  }
+  return parsed;
+}
+
+function readLogLevel(env: Environment): LogLevel {
+  const raw = readString(env, CONFIG_KEYS.logLevel);
+  if (raw === null) {
+    return DEFAULTS.logLevel;
+  }
+  const match = LOG_LEVELS.find((level) => level === raw);
+  if (match === undefined) {
+    throw new ConfigError(
+      CONFIG_KEYS.logLevel,
+      `expected one of ${LOG_LEVELS.join(" | ")}, got "${raw}"`,
+    );
+  }
+  return match;
+}
+
+function readAppOrigin(env: Environment): string {
+  const raw = readRequired(env, CONFIG_KEYS.appOrigin, DEFAULTS.appOrigin);
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new ConfigError(
+      CONFIG_KEYS.appOrigin,
+      `expected an absolute http(s) URL, got "${raw}"`,
+    );
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    throw new ConfigError(
+      CONFIG_KEYS.appOrigin,
+      `expected an http(s) origin, got "${raw}"`,
+    );
+  }
+  // A browser PWA with __Host-/Secure cookies must be served over TLS; an
+  // http origin in production would silently break the session cookies.
+  if (isProduction(env) && parsed.protocol !== "https:") {
+    throw new ConfigError(
+      CONFIG_KEYS.appOrigin,
+      `must use https when ${CONFIG_KEYS.nodeEnv}=production, got "${raw}"`,
+    );
+  }
+  // Origins never carry a path, query or trailing slash (design §6.4).
+  return parsed.origin;
+}
+
+/** Minimum SESSION_IP_SALT length in production (design §11.4). */
+export const MIN_SESSION_IP_SALT_LENGTH = 32;
+
+function readSessionIpSalt(env: Environment): string {
+  const value = readRequired(
+    env,
+    CONFIG_KEYS.sessionIpSalt,
+    DEFAULTS.sessionIpSalt,
+  );
+  if (isProduction(env)) {
+    if (value === DEFAULTS.sessionIpSalt) {
+      throw new ConfigError(
+        CONFIG_KEYS.sessionIpSalt,
+        `must not use the development default when ${CONFIG_KEYS.nodeEnv}=production`,
+      );
+    }
+    if (value.length < MIN_SESSION_IP_SALT_LENGTH) {
+      throw new ConfigError(
+        CONFIG_KEYS.sessionIpSalt,
+        `must be at least ${MIN_SESSION_IP_SALT_LENGTH} characters when ${CONFIG_KEYS.nodeEnv}=production`,
+      );
+    }
+  }
+  return value;
+}
+
+function readGoogleConfig(env: Environment): GoogleConfig {
+  const clientId = readString(env, CONFIG_KEYS.googleClientId);
+  const clientSecret = readString(env, CONFIG_KEYS.googleClientSecret);
+
+  if ((clientId === null) !== (clientSecret === null)) {
+    throw new ConfigError(
+      CONFIG_KEYS.googleClientId,
+      `${CONFIG_KEYS.googleClientId} and ${CONFIG_KEYS.googleClientSecret} must be set together`,
+    );
+  }
+
+  if (clientId === null && isProduction(env)) {
+    throw new ConfigError(
+      CONFIG_KEYS.googleClientId,
+      `is required when ${CONFIG_KEYS.nodeEnv}=production`,
+    );
+  }
+
+  return { clientId, clientSecret };
+}
+
+function readLiveKitConfig(env: Environment): LiveKitConfig {
+  const url = readString(env, CONFIG_KEYS.livekitUrl);
+  const apiKey = readString(env, CONFIG_KEYS.livekitApiKey);
+  const apiSecret = readString(env, CONFIG_KEYS.livekitApiSecret);
+
+  if ((apiKey === null) !== (apiSecret === null)) {
+    throw new ConfigError(
+      CONFIG_KEYS.livekitApiKey,
+      `${CONFIG_KEYS.livekitApiKey} and ${CONFIG_KEYS.livekitApiSecret} must be set together`,
+    );
+  }
+
+  return { url, apiKey, apiSecret };
+}
+
+function readAdminEmail(env: Environment): string | null {
+  const raw = readString(env, CONFIG_KEYS.adminEmail);
+  const adminEmail = raw === null ? null : raw.toLowerCase();
+
+  // Production has no safe default for the single admin: a missing value
+  // would silently leave the allowlist without its bootstrap row.
+  if (adminEmail === null && isProduction(env)) {
+    throw new ConfigError(
+      CONFIG_KEYS.adminEmail,
+      `is required when ${CONFIG_KEYS.nodeEnv}=production`,
+    );
+  }
+
+  return adminEmail;
+}
+
+/** Parses and validates configuration from the given environment. */
+export function loadConfig(env: Environment = process.env): ApiConfig {
+  return Object.freeze({
+    host: readString(env, CONFIG_KEYS.host) ?? DEFAULTS.host,
+    port: readPort(env),
+    databasePath:
+      readString(env, CONFIG_KEYS.databasePath) ?? DEFAULTS.databasePath,
+    logLevel: readLogLevel(env),
+    adminEmail: readAdminEmail(env),
+    appOrigin: readAppOrigin(env),
+    sessionIpSalt: readSessionIpSalt(env),
+    google: Object.freeze(readGoogleConfig(env)),
+    livekit: Object.freeze(readLiveKitConfig(env)),
+  });
+}

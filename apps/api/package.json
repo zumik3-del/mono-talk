@@ -1,0 +1,26 @@
+{
+  "name": "@mono-talk/api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "bun --watch src/index.ts",
+    "start": "bun dist/index.js",
+    "build": "bun build src/index.ts src/db/migrate.ts --target=bun --outdir=dist",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "migrate": "bun src/db/migrate.ts",
+    "db:generate": "drizzle-kit generate"
+  },
+  "dependencies": {
+    "@mono-talk/shared": "workspace:*",
+    "@sinclair/typebox": "0.34.52",
+    "drizzle-orm": "0.45.4",
+    "elysia": "1.4.32",
+    "jose": "6.2.18"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.5",
+    "drizzle-kit": "0.31.11",
+    "typescript": "5.9.3"
+  }
+}

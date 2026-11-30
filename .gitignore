@@ -1,0 +1,20 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+apps/*/dist/
+apps/web/dev-dist/
+
+# Environment and local data
+.env
+.env.*
+!.env.example
+*.db
+*.db-*
+data/
+
+# Test and tooling output
+coverage/
+*.tsbuildinfo
+.DS_Store

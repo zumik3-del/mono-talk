@@ -1,0 +1,49 @@
+name: Deploy
+
+# Manual deploys only: production is one VPS and rollouts are deliberate.
+on:
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: Image tag to run on the VPS (MONO_TALK_TAG)
+        required: true
+        default: latest
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: docker compose pull + up -d
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: production
+    steps:
+      - name: Configure SSH
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          install -m 700 -d "$HOME/.ssh"
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$HOME/.ssh/id_ed25519"
+          chmod 600 "$HOME/.ssh/id_ed25519"
+          ssh-keyscan -H "$DEPLOY_HOST" >> "$HOME/.ssh/known_hosts"
+
+      # NOTE: `docker compose pull` needs the mono-talk-api/web images in a
+      # registry. Publishing images is a later task; until then the VPS builds
+      # from the checkout and this step reports them as already present.
+      - name: Pull images and restart the stack
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+          IMAGE_TAG: ${{ inputs.image_tag }}
+        run: |
+          ssh -i "$HOME/.ssh/id_ed25519" "$DEPLOY_USER@$DEPLOY_HOST" \
+            "cd '$DEPLOY_PATH' && MONO_TALK_TAG='$IMAGE_TAG' docker compose pull && MONO_TALK_TAG='$IMAGE_TAG' docker compose up -d --remove-orphans"

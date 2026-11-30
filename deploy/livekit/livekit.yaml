@@ -1,0 +1,23 @@
+# LiveKit server configuration (single node, no Redis).
+#
+# API keys are NOT stored here: the container receives LIVEKIT_KEYS from
+# docker-compose.yml (LIVEKIT_API_KEY:LIVEKIT_API_SECRET).
+port: 7880
+
+rtc:
+  tcp_port: 7881
+  udp_port: 7882
+  # Detects the public IP through STUN so ICE candidates work on a VPS.
+  use_external_ip: true
+
+room:
+  auto_create: true
+  # Empty rooms stay around for 5 minutes to survive brief reconnects.
+  empty_timeout: 300
+
+logging:
+  level: info
+  json: false
+
+# TODO(turn): TURN/TLS on 443 is prepared in apps/web/nginx/nginx.conf
+# (commented stream/ssl_preread block) and is not enabled yet.

@@ -1,0 +1,21 @@
+{
+  "name": "mono-talk",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Android-first push-to-talk voice PWA (skeleton)",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "engines": {
+    "bun": ">=1.3.0"
+  },
+  "scripts": {
+    "dev": "bun run --filter '*' dev",
+    "build": "bun run --filter '*' build",
+    "typecheck": "bun run --filter '*' typecheck",
+    "test": "bun test",
+    "migrate": "bun run --cwd apps/api migrate"
+  }
+}
