@@ -5,7 +5,7 @@ import {
   type MeResponse,
   type RoomSummary,
 } from "@mono-talk/shared";
-import { ApiRequestError } from "../api/client";
+import { ApiRequestError, isAuthFailure } from "../api/client";
 import { createRoom, fetchRooms } from "../api/rooms";
 import { AppHeader } from "../components/AppHeader";
 import { errorMessageKey, useI18n, type MessageKey } from "../i18n";
@@ -28,17 +28,21 @@ function actionErrorKey(error: unknown): MessageKey {
 export function RoomsScreen({ me, onLogout, onNavigate }: RoomsScreenProps) {
   const { t } = useI18n();
   const [rooms, setRooms] = useState<RoomSummary[] | null>(null);
-  const [loadError, setLoadError] = useState(false);
+  /** `auth` means a retry cannot help: offer a fresh sign-in instead. */
+  const [loadError, setLoadError] = useState<"auth" | "other" | null>(null);
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const [errorKey, setErrorKey] = useState<MessageKey | null>(null);
 
   const reload = useCallback(async (): Promise<void> => {
-    setLoadError(false);
+    setLoadError(null);
     try {
       setRooms(await fetchRooms());
-    } catch {
-      setLoadError(true);
+    } catch (error) {
+      // A 401/403 from the room lookup means the session is gone; the list
+      // must send the rider back to sign-in instead of retrying the same
+      // rejected cookie forever.
+      setLoadError(isAuthFailure(error) ? "auth" : "other");
     }
   }, []);
 
@@ -95,18 +99,32 @@ export function RoomsScreen({ me, onLogout, onNavigate }: RoomsScreenProps) {
           <h2 className="text-lg font-semibold">{t("roomsTitle")}</h2>
         </section>
 
-        {loadError ? (
+        {loadError !== null ? (
           <div className="rounded-lg border border-rose-800 bg-rose-950/40 px-3 py-2 text-sm text-rose-300">
             <p>{t("roomsLoadError")}</p>
-            <button
-              type="button"
-              onClick={() => {
-                void reload();
-              }}
-              className="mt-2 rounded-md border border-rose-700 px-2 py-1 text-xs"
-            >
-              {t("retry")}
-            </button>
+            {loadError === "auth" ? (
+              <p className="mt-1 text-rose-300/80">{t("loginExpired")}</p>
+            ) : null}
+            {loadError === "auth" ? (
+              <button
+                type="button"
+                data-testid="rooms-relogin"
+                onClick={onLogout}
+                className="mt-2 rounded-md border border-rose-700 px-2 py-1 text-xs"
+              >
+                {t("backToLogin")}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  void reload();
+                }}
+                className="mt-2 rounded-md border border-rose-700 px-2 py-1 text-xs"
+              >
+                {t("retry")}
+              </button>
+            )}
           </div>
         ) : null}
 

@@ -20,6 +20,32 @@ export class ApiRequestError extends Error {
   }
 }
 
+/**
+ * A 401/403 means the session behind the cookie is gone or revoked: retrying
+ * with the same credentials cannot succeed, so callers stop and ask to sign in
+ * again instead of looping.
+ */
+export function isAuthFailure(error: unknown): error is ApiRequestError {
+  return (
+    error instanceof ApiRequestError &&
+    (error.status === 401 || error.status === 403)
+  );
+}
+
+/**
+ * Existing error code to render for an auth failure.
+ *
+ * The API envelope normally carries one (`UNAUTHENTICATED`, `NOT_ALLOWED`,
+ * `FORBIDDEN`); a proxy or HTML error page has none, so fall back to the code
+ * whose documented status matches.
+ */
+export function authFailureCode(error: ApiRequestError): ErrorCode {
+  if (error.code !== null) {
+    return error.code;
+  }
+  return error.status === 401 ? "UNAUTHENTICATED" : "FORBIDDEN";
+}
+
 interface ErrorEnvelope {
   readonly error?: { readonly code?: unknown };
 }
