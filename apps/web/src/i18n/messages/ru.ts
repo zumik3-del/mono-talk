@@ -75,6 +75,7 @@ export const ruMessages: Messages = {
 
   roomsTitle: "Комнаты",
   roomsEmpty: "Открытых комнат пока нет. Создайте первую.",
+  roomsActiveUnknown: "нет данных",
   roomsLoadError: "Не удалось загрузить комнаты.",
   roomCreateTitle: "Создать комнату",
   roomCreateLabel: "Название комнаты",

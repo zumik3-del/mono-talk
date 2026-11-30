@@ -12,12 +12,26 @@ import {
   revokeUser,
 } from "../api/auth";
 import { ApiRequestError } from "../api/client";
-import { ProfileButton } from "../components/ProfileButton";
+import { AppHeader } from "../components/AppHeader";
+import { Badge } from "../components/ui/Badge";
+import { Button } from "../components/ui/Button";
+import { Callout } from "../components/ui/Callout";
+import { Card } from "../components/ui/Card";
+import { EmptyState } from "../components/ui/EmptyState";
+import { FormField } from "../components/ui/FormField";
+import { SECTION_TITLE } from "../components/ui/heading";
+import { cn } from "../components/ui/cn";
 import {
   errorMessageKey,
   useI18n,
   type MessageKey,
 } from "../i18n";
+
+/** The one admin action currently in flight; every other control stays live. */
+type BusyAction =
+  | { readonly kind: "add" }
+  | { readonly kind: "remove"; readonly email: string }
+  | { readonly kind: "revoke"; readonly userId: string };
 
 function formatDate(
   iso: string | null,
@@ -54,7 +68,7 @@ export function AdminScreen({ me, onLogout, onNavigate }: AdminScreenProps) {
   const [loadError, setLoadError] = useState<boolean>(false);
   const [errorKey, setErrorKey] = useState<MessageKey | null>(null);
   const [email, setEmail] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<BusyAction | null>(null);
 
   const reload = useCallback(async (): Promise<void> => {
     setLoadError(false);
@@ -81,7 +95,7 @@ export function AdminScreen({ me, onLogout, onNavigate }: AdminScreenProps) {
       if (trimmed.length === 0) {
         return;
       }
-      setBusy(true);
+      setBusy({ kind: "add" });
       setErrorKey(null);
       try {
         await addAllowedEmail(trimmed);
@@ -90,7 +104,7 @@ export function AdminScreen({ me, onLogout, onNavigate }: AdminScreenProps) {
       } catch (error) {
         setErrorKey(actionErrorKey(error));
       } finally {
-        setBusy(false);
+        setBusy(null);
       }
     },
     [email, reload],
@@ -98,7 +112,7 @@ export function AdminScreen({ me, onLogout, onNavigate }: AdminScreenProps) {
 
   const remove = useCallback(
     async (target: string): Promise<void> => {
-      setBusy(true);
+      setBusy({ kind: "remove", email: target });
       setErrorKey(null);
       try {
         await removeAllowedEmail(target);
@@ -106,7 +120,7 @@ export function AdminScreen({ me, onLogout, onNavigate }: AdminScreenProps) {
       } catch (error) {
         setErrorKey(actionErrorKey(error));
       } finally {
-        setBusy(false);
+        setBusy(null);
       }
     },
     [reload],
@@ -114,7 +128,7 @@ export function AdminScreen({ me, onLogout, onNavigate }: AdminScreenProps) {
 
   const revoke = useCallback(
     async (target: string): Promise<void> => {
-      setBusy(true);
+      setBusy({ kind: "revoke", userId: target });
       setErrorKey(null);
       try {
         await revokeUser(target);
@@ -122,97 +136,86 @@ export function AdminScreen({ me, onLogout, onNavigate }: AdminScreenProps) {
       } catch (error) {
         setErrorKey(actionErrorKey(error));
       } finally {
-        setBusy(false);
+        setBusy(null);
       }
     },
     [reload],
   );
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100">
+    <div className="min-h-screen bg-surface text-primary">
       <main className="mx-auto flex min-h-screen max-w-2xl flex-col gap-6 px-5 py-8">
-        <header className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <h1 className="text-2xl font-semibold tracking-tight">
-              {t("adminTitle")}
-            </h1>
-            <p className="text-sm text-slate-400">{t("adminSubtitle")}</p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
+        <AppHeader
+          me={me}
+          onLogout={onLogout}
+          onNavigate={onNavigate}
+          title={t("adminTitle")}
+          subtitle={t("adminSubtitle")}
+          actions={
+            <Button
+              variant="secondary"
+              size="xs"
               onClick={() => {
                 onNavigate("/");
               }}
-              className="rounded-md border border-slate-700 px-2 py-1 text-xs text-slate-300"
             >
               {t("navHome")}
-            </button>
-            <ProfileButton
-              me={me}
-              onLogout={onLogout}
-              onNavigate={onNavigate}
-            />
-          </div>
-        </header>
+            </Button>
+          }
+        />
 
         {loadError ? (
-          <p className="rounded-lg border border-rose-800 bg-rose-950/40 px-3 py-2 text-sm text-rose-300">
-            {t("adminLoadError")}
-          </p>
+          <Callout tone="danger">{t("adminLoadError")}</Callout>
         ) : null}
         {errorKey !== null ? (
-          <p className="rounded-lg border border-rose-800 bg-rose-950/40 px-3 py-2 text-sm text-rose-300">
-            {t(errorKey)}
-          </p>
+          <Callout tone="danger">{t(errorKey)}</Callout>
         ) : null}
 
-        <section className="rounded-2xl border border-slate-800 p-4">
-          <h2 className="mb-3 text-sm font-semibold uppercase tracking-wide text-slate-400">
+        <Card variant="flat" padding="md">
+          <h2 className={cn(SECTION_TITLE, "mb-3")}>
             {t("adminAllowlistTitle")}
           </h2>
 
           <form onSubmit={add} className="mb-4 flex flex-wrap items-end gap-2">
-            <label className="min-w-0 flex-1 text-xs text-slate-500">
-              {t("adminAddEmailLabel")}
-              <input
-                type="email"
-                required
-                value={email}
-                onChange={(event) => {
-                  setEmail(event.target.value);
-                }}
-                placeholder={t("adminAddEmailPlaceholder")}
-                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-600"
-              />
-            </label>
-            <button
+            <FormField
+              type="email"
+              label={t("adminAddEmailLabel")}
+              required
+              value={email}
+              onChange={(event) => {
+                setEmail(event.target.value);
+              }}
+              placeholder={t("adminAddEmailPlaceholder")}
+              className="min-w-0 flex-1"
+            />
+            <Button
               type="submit"
-              disabled={busy}
-              className="rounded-lg bg-emerald-500 px-3 py-2 text-sm font-semibold text-slate-950 disabled:opacity-50"
+              busy={busy?.kind === "add"}
             >
               {t("adminAddButton")}
-            </button>
+            </Button>
           </form>
 
           {entries === null ? (
-            <p className="text-sm text-slate-500">{t("healthLoading")}</p>
+            <p className="text-sm text-muted">{t("healthLoading")}</p>
           ) : entries.length === 0 ? (
-            <p className="text-sm text-slate-500">{t("adminNoAllowlist")}</p>
+            <EmptyState message={t("adminNoAllowlist")} />
           ) : (
             <ul className="flex flex-col gap-2">
               {entries.map((entry) => {
                 const isAdminEmail = entry.email === me.user.email;
+                const removing =
+                  busy?.kind === "remove" && busy.email === entry.email;
                 return (
                   <li
                     key={entry.email}
-                    className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-800 px-3 py-2"
+                    className="flex flex-wrap items-center gap-2 rounded-lg border border-line px-3 py-2"
                   >
                     <div className="min-w-0 flex-1">
                       <p className="truncate text-sm font-medium">
                         {entry.email}
                       </p>
-                      <p className="text-xs text-slate-500">
+                      <p className="text-xs text-muted">
                         {entry.addedBy === null
                           ? t("adminAddedBySystem")
                           : t("adminAddedBy", {
@@ -221,7 +224,7 @@ export function AdminScreen({ me, onLogout, onNavigate }: AdminScreenProps) {
                         · {formatDate(entry.createdAt, locale, t("adminNever"))}
                       </p>
                       {entry.lastLoginAt !== null ? (
-                        <p className="text-xs text-slate-500">
+                        <p className="text-xs text-muted">
                           {t("adminUserLastLogin")}:{" "}
                           {formatDate(
                             entry.lastLoginAt,
@@ -231,80 +234,84 @@ export function AdminScreen({ me, onLogout, onNavigate }: AdminScreenProps) {
                         </p>
                       ) : null}
                     </div>
-                    <span className="rounded-full border border-slate-700 px-2 py-0.5 text-[10px] uppercase tracking-wide text-slate-400">
+                    <Badge>
                       {entry.source === "bootstrap"
                         ? t("adminSourceBootstrap")
                         : t("adminSourceAdmin")}
-                    </span>
-                    <button
-                      type="button"
-                      disabled={busy || isAdminEmail}
-                      title={
-                        isAdminEmail
-                          ? t("adminCannotRemoveAdmin")
-                          : undefined
-                      }
+                    </Badge>
+                    <Button
+                      variant="danger-quiet"
+                      size="xs"
+                      busy={removing}
+                      disabled={isAdminEmail}
                       onClick={() => {
                         void remove(entry.email);
                       }}
-                      className="rounded-md border border-rose-800 px-2 py-1 text-xs text-rose-300 disabled:opacity-40"
                     >
                       {t("adminRemove")}
-                    </button>
+                    </Button>
+                    {isAdminEmail ? (
+                      <p className="basis-full text-xs text-muted">
+                        {t("adminCannotRemoveAdmin")}
+                      </p>
+                    ) : null}
                   </li>
                 );
               })}
             </ul>
           )}
-        </section>
+        </Card>
 
-        <section className="rounded-2xl border border-slate-800 p-4">
-          <h2 className="mb-3 text-sm font-semibold uppercase tracking-wide text-slate-400">
-            {t("adminUsersTitle")}
-          </h2>
+        <Card variant="flat" padding="md">
+          <h2 className={cn(SECTION_TITLE, "mb-3")}>{t("adminUsersTitle")}</h2>
           {users === null ? (
-            <p className="text-sm text-slate-500">{t("healthLoading")}</p>
+            <p className="text-sm text-muted">{t("healthLoading")}</p>
           ) : users.length === 0 ? (
-            <p className="text-sm text-slate-500">{t("adminEmptyUsers")}</p>
+            <EmptyState message={t("adminEmptyUsers")} />
           ) : (
             <ul className="flex flex-col gap-2">
-              {users.map((user) => (
-                <li
-                  key={user.id}
-                  className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-800 px-3 py-2"
-                >
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-medium">
-                      {user.email}
-                      {user.isAdmin ? (
-                        <span className="ml-2 rounded-full border border-emerald-700 px-2 py-0.5 text-[10px] uppercase tracking-wide text-emerald-400">
-                          {t("adminUserAdminBadge")}
-                        </span>
-                      ) : null}
-                    </p>
-                    <p className="text-xs text-slate-500">
-                      {user.name.length > 0 ? `${user.name} · ` : ""}
-                      {t("adminUserLastLogin")}:{" "}
-                      {formatDate(user.lastLoginAt, locale, t("adminNever"))}
-                      {" · "}
-                      {t("adminUserSessions")}: {user.sessionCount}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={busy || user.sessionCount === 0}
-                    onClick={() => {
-                      void revoke(user.id);
-                    }}
-                    className="rounded-md border border-rose-800 px-2 py-1 text-xs text-rose-300 disabled:opacity-40"
+              {users.map((user) => {
+                const revoking =
+                  busy?.kind === "revoke" && busy.userId === user.id;
+                return (
+                  <li
+                    key={user.id}
+                    className="flex flex-wrap items-center gap-2 rounded-lg border border-line px-3 py-2"
                   >
-                    {t("adminRevoke")}
-                  </button>
-                </li>
-              ))}
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm font-medium">
+                        {user.email}
+                        {user.isAdmin ? (
+                          <Badge tone="accent" className="ml-2">
+                            {t("adminUserAdminBadge")}
+                          </Badge>
+                        ) : null}
+                      </p>
+                      <p className="text-xs text-muted">
+                        {user.name.length > 0 ? `${user.name} · ` : ""}
+                        {t("adminUserLastLogin")}:{" "}
+                        {formatDate(user.lastLoginAt, locale, t("adminNever"))}
+                        {" · "}
+                        {t("adminUserSessions")}: {user.sessionCount}
+                      </p>
+                    </div>
+                    <Button
+                      variant="danger-quiet"
+                      size="xs"
+                      busy={revoking}
+                      disabled={user.sessionCount === 0}
+                      onClick={() => {
+                        void revoke(user.id);
+                      }}
+                    >
+                      {t("adminRevoke")}
+                    </Button>
+                  </li>
+                );
+              })}
             </ul>
           )}
-        </section>
+        </Card>
       </main>
     </div>
   );
