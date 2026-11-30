@@ -347,7 +347,7 @@ describe("text contrast exceptions", () => {
   });
 
   test("placeholders clear the 3:1 minimum on the input surface", () => {
-    // Inputs sit on `--surface-panel` (mt-1 w-full bg-slate-900 in the forms).
+    // Inputs sit on `--surface-panel` (`bg-surface-panel` in FormField).
     const ratio = contrastRatio(
       tokenValue("--text-placeholder"),
       tokenValue("--surface-panel"),
