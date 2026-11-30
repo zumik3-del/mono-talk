@@ -27,6 +27,7 @@ import { createLogger, type Logger } from "../logging";
 import { OccupancyCache } from "./occupancy";
 import {
   isNotFound,
+  removeParticipantWithRetry,
   type LiveKitParticipant,
   type LiveKitService,
   type LiveKitWebhookEvent,
@@ -38,6 +39,7 @@ export {
   createLiveKitRevocationHook,
   createLiveKitService,
   createLiveKitWebhookVerifier,
+  removeParticipantWithRetry,
 } from "./livekit";
 export type {
   LiveKitParticipant,
@@ -299,15 +301,20 @@ export function roomsRoutes(deps: RoomsRoutesDependencies) {
     if (livekit === null) {
       return;
     }
-    try {
-      await livekit.removeParticipant(roomId, identity);
-    } catch (error) {
-      logger.warn("rooms.eject_failed", {
-        roomId,
-        identity,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
+    // Bounded retry (design §3.4): a transient LiveKit error must not leave a
+    // revoked user connected until the token TTL.
+    await removeParticipantWithRetry(livekit, roomId, identity, {
+      onFailure: ({ attempt, attempts, error, final }) => {
+        logger.warn("rooms.eject_failed", {
+          roomId,
+          identity,
+          attempt,
+          attempts,
+          final,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      },
+    });
   }
 
   async function handleWebhookEvent(

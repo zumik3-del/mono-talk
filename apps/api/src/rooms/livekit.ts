@@ -80,6 +80,18 @@ export interface LiveKitWebhookVerifier {
 const GRPC_NOT_FOUND = 5;
 const GRPC_ALREADY_EXISTS = 6;
 
+/** Sleep seam for the bounded removal retry; tests inject a no-op. */
+export type SleepFn = (ms: number) => Promise<void>;
+
+const realSleep: SleepFn = (ms) =>
+  new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+
+/** Design §3.4: RemoveParticipant is retried three times, 1 s apart. */
+export const REMOVE_PARTICIPANT_MAX_ATTEMPTS = 3;
+export const REMOVE_PARTICIPANT_RETRY_DELAY_MS = 1_000;
+
 function errorCode(error: unknown): number | string | null {
   if (typeof error !== "object" || error === null) {
     return null;
@@ -110,6 +122,59 @@ export function isNotFound(error: unknown): boolean {
     code === "not_found" ||
     messageContains(error, "not found")
   );
+}
+
+export interface RemoveParticipantFailure {
+  /** 1-based number of the failed attempt. */
+  readonly attempt: number;
+  /** Total attempts allowed by this call. */
+  readonly attempts: number;
+  readonly error: unknown;
+  /** True when this was the last allowed attempt. */
+  readonly final: boolean;
+}
+
+export interface RemoveParticipantRetryOptions {
+  readonly attempts?: number;
+  readonly delayMs?: number;
+  readonly sleep?: SleepFn;
+  /** Called for every failed attempt so the caller can log its own event. */
+  readonly onFailure: (failure: RemoveParticipantFailure) => void;
+}
+
+/**
+ * Removes a participant, retrying a transient failure (design §3.4).
+ *
+ * The loop is bounded so a request never hangs: at most `attempts` calls and
+ * `attempts - 1` waits. Returns false when every attempt failed; never throws.
+ */
+export async function removeParticipantWithRetry(
+  livekit: LiveKitService,
+  roomId: string,
+  identity: string,
+  options: RemoveParticipantRetryOptions,
+): Promise<boolean> {
+  const attempts = Math.max(
+    1,
+    options.attempts ?? REMOVE_PARTICIPANT_MAX_ATTEMPTS,
+  );
+  const delayMs = options.delayMs ?? REMOVE_PARTICIPANT_RETRY_DELAY_MS;
+  const sleep = options.sleep ?? realSleep;
+
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    try {
+      await livekit.removeParticipant(roomId, identity);
+      return true;
+    } catch (error) {
+      const final = attempt === attempts;
+      options.onFailure({ attempt, attempts, error, final });
+      if (final) {
+        return false;
+      }
+      await sleep(delayMs);
+    }
+  }
+  return false;
 }
 
 /** The API's LiveKit URL is a websocket URL; the admin client needs HTTP(S). */
@@ -245,12 +310,16 @@ export function createLiveKitWebhookVerifier(
 /**
  * Real revocation hook (design §3.4): eject the user from every open room they
  * are a roster member of. Best-effort by contract — a LiveKit failure must not
- * break the admin revocation that already deleted the sessions.
+ * break the admin revocation that already deleted the sessions — but each
+ * ejection is retried a bounded number of times before it is given up.
  */
 export function createLiveKitRevocationHook(deps: {
   readonly db: BunSQLiteDatabase<typeof schema>;
   readonly livekit: LiveKitService;
   readonly logger?: Logger;
+  /** Test seams for the bounded retry; production uses the defaults. */
+  readonly sleep?: SleepFn;
+  readonly retryDelayMs?: number;
 }): RevocationHook {
   return {
     async revoke(target): Promise<void> {
@@ -268,24 +337,94 @@ export function createLiveKitRevocationHook(deps: {
         .all();
 
       for (const row of rows) {
-        try {
-          await deps.livekit.removeParticipant(row.roomId, target.userId);
-        } catch (error) {
-          deps.logger?.warn("rooms.revocation_failed", {
-            roomId: row.roomId,
-            userId: target.userId,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        }
+        const fields = (failure: RemoveParticipantFailure) => ({
+          roomId: row.roomId,
+          userId: target.userId,
+          attempt: failure.attempt,
+          attempts: failure.attempts,
+          error:
+            failure.error instanceof Error
+              ? failure.error.message
+              : String(failure.error),
+        });
+
+        await removeParticipantWithRetry(
+          deps.livekit,
+          row.roomId,
+          target.userId,
+          {
+            ...(deps.retryDelayMs === undefined
+              ? {}
+              : { delayMs: deps.retryDelayMs }),
+            ...(deps.sleep === undefined ? {} : { sleep: deps.sleep }),
+            onFailure: (failure) => {
+              deps.logger?.warn("rooms.revocation_attempt_failed", {
+                ...fields(failure),
+                final: failure.final,
+              });
+              if (failure.final) {
+                // All attempts failed: the revoked user may keep media-only
+                // access until the token TTL; surface it for the operator.
+                deps.logger?.warn("rooms.revocation_failed", fields(failure));
+              }
+            },
+          },
+        );
       }
     },
   };
 }
 
+/** Compose defaults for local development (docker-compose.yml, .env.example). */
+export const DEVELOPMENT_LIVEKIT_API_KEY = "devkey";
+export const DEVELOPMENT_LIVEKIT_API_SECRET = "secret";
+
+/** Minimum LIVEKIT_API_SECRET length in production: an HS256 signing key. */
+export const MIN_LIVEKIT_API_SECRET_LENGTH = 32;
+
 /**
- * Production guard: the API must not boot with the auth no-op hook or without
- * real LiveKit credentials, otherwise revocation silently fails to eject users
- * (design §3.4, §6.3). Called from createApp with NODE_ENV=production.
+ * True for hosts that cannot be reached from outside the deployment network:
+ * loopback, docker/compose service names, RFC1918 and IPv6 local ranges. A
+ * `ws://` URL to such a host stays inside the host network; anything else is a
+ * public URL and must use TLS (`wss://`).
+ */
+function isInternalHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[/, "").replace(/\]$/, "");
+  if (host === "localhost" || host.endsWith(".localhost")) {
+    return true;
+  }
+  if (host.endsWith(".local") || host.endsWith(".internal")) {
+    return true;
+  }
+  // Docker compose service DNS is a single label (`livekit`) and never leaves
+  // the host network.
+  if (!host.includes(".") && !host.includes(":")) {
+    return true;
+  }
+  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (ipv4 !== null) {
+    const first = Number(ipv4[1]);
+    const second = Number(ipv4[2]);
+    return (
+      first === 127 ||
+      first === 10 ||
+      (first === 172 && second >= 16 && second <= 31) ||
+      (first === 192 && second === 168) ||
+      (first === 169 && second === 254)
+    );
+  }
+  // IPv6 loopback, unique-local (fc00::/7) and link-local (fe80::/10).
+  return (
+    host === "::1" ||
+    /^f[cd][0-9a-f]{2}:/.test(host) ||
+    /^fe[89ab][0-9a-f]:/.test(host)
+  );
+}
+
+/**
+ * Production guard: the API must not boot with the auth no-op hook or with
+ * credentials that make LiveKit tokens forgeable (design §3.4, §6.3). Called
+ * from createApp with NODE_ENV=production; dev/test behaviour is untouched.
  */
 export function assertProductionLiveKit(
   production: boolean,
@@ -295,17 +434,62 @@ export function assertProductionLiveKit(
   if (!production) {
     return;
   }
-  const missing = [
-    config.livekit.url === null ? "LIVEKIT_URL" : null,
-    config.livekit.apiKey === null ? "LIVEKIT_API_KEY" : null,
-    config.livekit.apiSecret === null ? "LIVEKIT_API_SECRET" : null,
-  ].filter((key): key is string => key !== null);
-  if (missing.length > 0) {
+  const { url, apiKey, apiSecret } = config.livekit;
+  if (url === null || apiKey === null || apiSecret === null) {
+    const missing = [
+      url === null ? "LIVEKIT_URL" : null,
+      apiKey === null ? "LIVEKIT_API_KEY" : null,
+      apiSecret === null ? "LIVEKIT_API_SECRET" : null,
+    ].filter((key): key is string => key !== null);
     throw new ConfigError(
       missing[0] ?? "LIVEKIT",
       `LiveKit is required in production; missing ${missing.join(", ")}`,
     );
   }
+
+  // A publicly known HS256 key lets anyone mint a roomJoin token for any room
+  // and identity, which is the whole authorization model for the SFU.
+  if (apiKey === DEVELOPMENT_LIVEKIT_API_KEY) {
+    throw new ConfigError(
+      "LIVEKIT_API_KEY",
+      `must not use the development default "${DEVELOPMENT_LIVEKIT_API_KEY}" when NODE_ENV=production`,
+    );
+  }
+  if (apiSecret === DEVELOPMENT_LIVEKIT_API_SECRET) {
+    throw new ConfigError(
+      "LIVEKIT_API_SECRET",
+      "must not use the development default when NODE_ENV=production",
+    );
+  }
+  if (apiSecret.length < MIN_LIVEKIT_API_SECRET_LENGTH) {
+    throw new ConfigError(
+      "LIVEKIT_API_SECRET",
+      `must be at least ${MIN_LIVEKIT_API_SECRET_LENGTH} characters when NODE_ENV=production`,
+    );
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new ConfigError(
+      "LIVEKIT_URL",
+      `expected an absolute ws(s) URL, got "${url}"`,
+    );
+  }
+  if (parsed.protocol !== "ws:" && parsed.protocol !== "wss:") {
+    throw new ConfigError(
+      "LIVEKIT_URL",
+      `expected a ws(s) URL, got "${url}"`,
+    );
+  }
+  if (parsed.protocol === "ws:" && !isInternalHost(parsed.hostname)) {
+    throw new ConfigError(
+      "LIVEKIT_URL",
+      `must use wss for a public host when NODE_ENV=production, got "${url}"`,
+    );
+  }
+
   if (revocation === noopRevocationHook) {
     throw new ConfigError(
       "LIVEKIT_API_SECRET",
