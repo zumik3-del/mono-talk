@@ -31,6 +31,11 @@ services:
       SESSION_IP_SALT: ${SESSION_IP_SALT:?SESSION_IP_SALT must be set}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:?GOOGLE_CLIENT_ID must be set}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:?GOOGLE_CLIENT_SECRET must be set}
+      # Test-only local login (non-production only). Optional passthroughs: an
+      # unset or empty value leaves the feature disabled, and the API refuses
+      # to start if either is set while NODE_ENV=production. See .env.example.
+      DEV_LOGIN_EMAIL: ${DEV_LOGIN_EMAIL:-}
+      DEV_LOGIN_PASSWORD: ${DEV_LOGIN_PASSWORD:-}
       # Server-to-LiveKit URL (room create, participant removal). The internal
       # ws:// name is correct in production too; the browser is handed
       # wss://<APP_ORIGIN>/rtc by the join response (design §2, §9).
