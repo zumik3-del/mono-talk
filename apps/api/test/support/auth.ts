@@ -16,6 +16,7 @@ import type {
   RevocationHook,
   RevocationTarget,
 } from "../../src/auth/revocation";
+import type { RoomsOverrides } from "../../src/rooms";
 import { silentLogger } from "../../src/logging";
 import { createMigratedDatabase } from "./database";
 
@@ -107,6 +108,12 @@ export interface Harness {
   cleanup(): void;
 }
 
+export interface HarnessLiveKitEnv {
+  readonly url?: string;
+  readonly apiKey?: string;
+  readonly apiSecret?: string;
+}
+
 export interface HarnessOptions {
   readonly adminEmail?: string;
   readonly appOrigin?: string;
@@ -115,6 +122,15 @@ export interface HarnessOptions {
   readonly google?: FakeGoogle;
   readonly verifier?: FakeVerifier;
   readonly revocation?: FakeRevocation;
+  /** LiveKit service/verifier fakes for the rooms plugin (no network). */
+  readonly rooms?: RoomsOverrides;
+  /**
+   * Leave `auth.revocation` unset so app.ts builds the real
+   * `createLiveKitRevocationHook` over the injected rooms LiveKit service.
+   */
+  readonly useRealRevocation?: boolean;
+  /** LiveKit credentials for `config.livekit` (token adapter, guard tests). */
+  readonly livekitEnv?: HarnessLiveKitEnv;
   /** Exact paths that skip the global CSRF Origin check. */
   readonly csrfExemptPaths?: readonly string[];
   /**
@@ -128,6 +144,7 @@ export function createHarness(options: HarnessOptions = {}): Harness {
   const temp = createMigratedDatabase();
   const adminEmail = options.adminEmail ?? ADMIN_EMAIL;
   const appOrigin = options.appOrigin ?? APP_ORIGIN;
+  const livekitEnv = options.livekitEnv ?? {};
   const config = loadConfig({
     NODE_ENV: "test",
     ADMIN_EMAIL: adminEmail,
@@ -135,6 +152,13 @@ export function createHarness(options: HarnessOptions = {}): Harness {
     SESSION_IP_SALT: TEST_SALT,
     GOOGLE_CLIENT_ID: "test-client",
     GOOGLE_CLIENT_SECRET: "test-secret",
+    ...(livekitEnv.url === undefined ? {} : { LIVEKIT_URL: livekitEnv.url }),
+    ...(livekitEnv.apiKey === undefined
+      ? {}
+      : { LIVEKIT_API_KEY: livekitEnv.apiKey }),
+    ...(livekitEnv.apiSecret === undefined
+      ? {}
+      : { LIVEKIT_API_SECRET: livekitEnv.apiSecret }),
   });
   ensureAdminBootstrap(temp.handle.db, config.adminEmail ?? adminEmail, new Date(T0));
 
@@ -148,14 +172,16 @@ export function createHarness(options: HarnessOptions = {}): Harness {
     uptime: () => 0,
     database: temp.handle,
     config,
+    logger,
     ...(options.csrfExemptPaths === undefined
       ? {}
       : { csrfExemptPaths: options.csrfExemptPaths }),
+    ...(options.rooms === undefined ? {} : { rooms: options.rooms }),
     auth: {
       clock,
       google,
-      revocation,
       logger,
+      ...(options.useRealRevocation ? {} : { revocation }),
       ...(options.useProductionVerifier ? {} : { idTokenVerifier: verifier }),
     },
   });
