@@ -4,13 +4,16 @@ name: mono-talk
 # LiveKit is part of the stack: the API creates rooms and mints join tokens,
 # nginx proxies the browser signalling endpoint at /rtc, and LiveKit delivers
 # room webhooks to https://<APP_ORIGIN>/api/livekit/webhook.
+#
+# api and web are pulled from GHCR; the VPS never builds. Set MONO_TALK_TAG to
+# the tag CI published for a commit (`sha-<commit>`) or to `latest`, and
+# MONO_TALK_IMAGE_PREFIX if the images live under a different owner
+# (default: ghcr.io/zumik3-del). For local development use the build overlay:
+#   docker compose -f docker-compose.yml -f docker-compose.build.yml up --build
 
 services:
   api:
-    build:
-      context: .
-      dockerfile: apps/api/Dockerfile
-    image: mono-talk-api:${MONO_TALK_TAG:-latest}
+    image: ${MONO_TALK_IMAGE_PREFIX:-ghcr.io/zumik3-del}/mono-talk-api:${MONO_TALK_TAG:-latest}
     restart: unless-stopped
     environment:
       # Both containers read the same switch, so the API and LiveKit cannot end
@@ -28,6 +31,18 @@ services:
       SESSION_IP_SALT: ${SESSION_IP_SALT:?SESSION_IP_SALT must be set}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:?GOOGLE_CLIENT_ID must be set}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:?GOOGLE_CLIENT_SECRET must be set}
+      # Test-only local login (non-production only). Optional passthroughs: an
+      # unset or empty value leaves the feature disabled, and the API refuses
+      # to start if either is set while NODE_ENV=production. See .env.example.
+      DEV_LOGIN_EMAIL: ${DEV_LOGIN_EMAIL:-}
+      DEV_LOGIN_PASSWORD: ${DEV_LOGIN_PASSWORD:-}
+      # Optional second account for the same test login, so two devices can be
+      # signed in at once and hold a real call (the LiveKit identity is the
+      # user id). Optional as its own pair: an unset or empty value leaves it
+      # off, and the API refuses to start if either is set while
+      # NODE_ENV=production. See .env.example.
+      DEV_LOGIN_SECOND_EMAIL: ${DEV_LOGIN_SECOND_EMAIL:-}
+      DEV_LOGIN_SECOND_PASSWORD: ${DEV_LOGIN_SECOND_PASSWORD:-}
       # Server-to-LiveKit URL (room create, participant removal). The internal
       # ws:// name is correct in production too; the browser is handed
       # wss://<APP_ORIGIN>/rtc by the join response (design §2, §9).
@@ -63,10 +78,7 @@ services:
         max-file: "3"
 
   web:
-    build:
-      context: .
-      dockerfile: apps/web/Dockerfile
-    image: mono-talk-web:${MONO_TALK_TAG:-latest}
+    image: ${MONO_TALK_IMAGE_PREFIX:-ghcr.io/zumik3-del}/mono-talk-web:${MONO_TALK_TAG:-latest}
     restart: unless-stopped
     depends_on:
       # nginx resolves the livekit upstream at start-up.
