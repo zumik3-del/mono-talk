@@ -29,6 +29,7 @@ import {
   isNotFound,
   LiveKitTimeoutError,
   removeParticipantWithRetry,
+  type LiveKitDeadlineOptions,
   type LiveKitParticipant,
   type LiveKitService,
   type LiveKitWebhookEvent,
@@ -40,14 +41,17 @@ export {
   createLiveKitRevocationHook,
   createLiveKitService,
   createLiveKitWebhookVerifier,
+  LIVEKIT_REQUEST_TIMEOUT_MS,
+  LIVEKIT_TOKEN_TIMEOUT_MS,
   REMOVE_PARTICIPANT_TIMEOUT_MS,
   removeParticipantWithRetry,
+  withLiveKitDeadlines,
   withRemoveParticipantDeadline,
 } from "./livekit";
 export type {
+  LiveKitDeadlineOptions,
   LiveKitParticipant,
   LiveKitService,
-  LiveKitServiceOptions,
   LiveKitWebhookEvent,
   LiveKitWebhookVerifier,
 } from "./livekit";
@@ -77,6 +81,12 @@ export interface RoomDetail {
 export interface RoomsOverrides {
   readonly livekit?: LiveKitService | null;
   readonly webhookVerifier?: LiveKitWebhookVerifier | null;
+  /**
+   * Per-call LiveKit deadlines for the resolved service. Tests shorten them so
+   * a hanging fake is bounded by the wall clock instead of the 3 s defaults;
+   * production leaves this unset.
+   */
+  readonly livekitDeadlines?: LiveKitDeadlineOptions;
 }
 
 /**
@@ -96,6 +106,12 @@ export interface RoomsRoutesDependencies {
   readonly logger?: Logger;
   /** Shared cache; app.ts creates one so webhook and reads agree. */
   readonly occupancy?: OccupancyCache;
+  /**
+   * Shared rate-limit store. app.ts passes the same instance the guard and the
+   * auth plugin use, so the join rule is not a separate bucket map; when
+   * omitted (rooms-only tests) the plugin builds its own.
+   */
+  readonly limiter?: FixedWindowRateLimiter;
 }
 
 interface RoomAuthContext {
@@ -162,6 +178,47 @@ function toParticipant(participant: LiveKitParticipant): Participant {
 }
 
 /**
+ * Maximum number of concurrent LiveKit occupancy reads for `GET /rooms`.
+ *
+ * The list needs one read per open room, but unbounded fan-out would burst
+ * LiveKit with as many calls as there are rooms. Four at a time keeps the
+ * fan-out bounded while every call is independently deadlined
+ * (`LIVEKIT_REQUEST_TIMEOUT_MS`), so one stalled room degrades to an unknown
+ * count instead of stalling or failing the whole list.
+ */
+const OCCUPANCY_FETCH_CONCURRENCY = 4;
+
+/** Maps `items` through `fn` with at most `limit` calls in flight, preserving order. */
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  fn: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    for (;;) {
+      const index = next;
+      next += 1;
+      if (index >= items.length) {
+        return;
+      }
+      const item = items[index];
+      if (item === undefined) {
+        return;
+      }
+      results[index] = await fn(item);
+    }
+  };
+  const workers = Array.from(
+    { length: Math.min(limit, items.length) },
+    () => worker(),
+  );
+  await Promise.all(workers);
+  return results;
+}
+
+/**
  * Room, membership, join and LiveKit webhook routes (design §5.2, §7).
  */
 export function roomsRoutes(deps: RoomsRoutesDependencies) {
@@ -170,9 +227,10 @@ export function roomsRoutes(deps: RoomsRoutesDependencies) {
   const occupancy = deps.occupancy ?? new OccupancyCache();
   const livekit = deps.livekit;
   const webhookVerifier = deps.webhookVerifier;
-  // Separate limiter: the shared authenticator already owns the `api` bucket;
-  // the join rule (20/min/user) is rooms-only (design §11.3).
-  const limiter = new FixedWindowRateLimiter(deps.clock);
+  // One shared store: the guard owns `api`, auth owns the login/admin scopes,
+  // and the join rule (20/min/user, design §11.3) uses the same map instead of
+  // a private duplicate.
+  const limiter = deps.limiter ?? new FixedWindowRateLimiter(deps.clock);
 
   function findRoom(roomId: string): RoomRow | undefined {
     return db
@@ -254,6 +312,9 @@ export function roomsRoutes(deps: RoomsRoutesDependencies) {
       }
       logger.warn("rooms.occupancy_unavailable", {
         roomId,
+        // A deadline overrun degrades this room's count to unknown, exactly
+        // like any other LiveKit failure; it is tagged for the operator.
+        timedOut: error instanceof LiveKitTimeoutError,
         error: error instanceof Error ? error.message : String(error),
       });
       return null;
@@ -395,13 +456,17 @@ export function roomsRoutes(deps: RoomsRoutesDependencies) {
         .orderBy(desc(rooms.createdAt))
         .all();
 
-      const result: RoomSummary[] = [];
-      for (const room of rows) {
-        result.push(
-          summary(room, user.id, await cachedActiveCount(room.id)),
-        );
-      }
-      return result;
+      // Bounded fan-out: a stalled room yields null after its own deadline
+      // while the remaining rooms still resolve, so the list never hangs on
+      // one LiveKit call.
+      const activeCounts = await mapWithConcurrency(
+        rows,
+        OCCUPANCY_FETCH_CONCURRENCY,
+        (room) => cachedActiveCount(room.id),
+      );
+      return rows.map((room, index) =>
+        summary(room, user.id, activeCounts[index] ?? null),
+      );
     })
     .post(
       "/rooms",

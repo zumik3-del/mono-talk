@@ -71,6 +71,17 @@ export interface AuthRoutesDependencies {
    * (auth tests) the plugin builds its own with the same semantics.
    */
   readonly authenticate?: RequestAuthenticator;
+  /**
+   * Shared session store. app.ts passes one instance to the guard, this plugin
+   * and rooms; when omitted (auth tests) the plugin builds its own.
+   */
+  readonly sessionService?: SessionService;
+  /**
+   * Shared rate-limit store. app.ts passes one instance to the guard, this
+   * plugin and rooms, so login, admin and rooms buckets live in one map; when
+   * omitted (auth tests) the plugin builds its own.
+   */
+  readonly limiter?: FixedWindowRateLimiter;
 }
 
 /** Optional overrides app.ts can forward without knowing their internals. */
@@ -228,17 +239,27 @@ export function authRoutes(deps: AuthRoutesDependencies) {
   const { db, config } = deps;
   const clock = deps.clock ?? systemClock;
   const logger = deps.logger ?? createLogger(config.logLevel);
-  const limiter = new FixedWindowRateLimiter(clock);
-  const sessionService = new SessionService(db, config, clock);
+  // Shared with the guard and the rooms plugin when app.ts supplies them; an
+  // auth-only test gets a local instance with the same semantics.
+  const limiter = deps.limiter ?? new FixedWindowRateLimiter(clock);
+  const sessionService =
+    deps.sessionService ?? new SessionService(db, config, clock);
   const googleClient = deps.google ?? createGoogleOAuthClient(config);
   const idTokenVerifier =
     deps.idTokenVerifier ?? createGoogleIdTokenVerifier(config, clock);
   const revocation = deps.revocation ?? noopRevocationHook;
   // Shared with the rooms plugin when app.ts supplies it; otherwise this
   // instance keeps the exact pre-extraction semantics for the auth suites.
+  // A fallback authenticator reuses this plugin's stores, never a third copy.
   const authenticateRequest =
     deps.authenticate ??
-    createRequestAuthenticator({ db, config, clock });
+    createRequestAuthenticator({
+      db,
+      config,
+      clock,
+      sessionService,
+      limiter,
+    });
 
   return (
     new Elysia({ name: "mono-talk-auth" })
