@@ -1,0 +1,314 @@
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { GlobalRegistrator } from "@happy-dom/global-registrator";
+import { act, createElement, type ReactElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import type { MeResponse } from "@mono-talk/shared";
+
+/**
+ * Signed-in identity control after #2821: the header trigger opens a dialog
+ * with the rider's name, email, role badge, language switch, admin entry and
+ * logout. The pre-fix revision had no profile dialog at all.
+ */
+
+type ProfileButtonModule = typeof import("../src/components/ProfileButton");
+type I18nModule = typeof import("../src/i18n");
+
+let ProfileButton: ProfileButtonModule["ProfileButton"];
+let I18nProvider: I18nModule["I18nProvider"];
+
+beforeAll(async () => {
+  GlobalRegistrator.register({ url: "http://localhost/rooms" });
+  // `useEffect` must run synchronously inside `act`.
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT =
+    true;
+  ({ ProfileButton } = await import("../src/components/ProfileButton"));
+  ({ I18nProvider } = await import("../src/i18n"));
+});
+
+afterAll(async () => {
+  await GlobalRegistrator.unregister();
+});
+
+function me(isAdmin: boolean): MeResponse {
+  return {
+    user: {
+      id: "user-1",
+      email: "rider@example.com",
+      name: "Mira Rider",
+      pictureUrl: null,
+      isAdmin,
+    },
+    session: {
+      expiresAt: "2027-01-01T00:00:00.000Z",
+      absoluteExpiresAt: "2027-01-02T00:00:00.000Z",
+    },
+  };
+}
+
+const ADMIN = me(true);
+const RIDER = me(false);
+
+let container: HTMLElement;
+let root: Root | null;
+let navigations: string[];
+let logouts: number;
+
+beforeEach(() => {
+  navigations = [];
+  logouts = 0;
+  globalThis.localStorage.setItem("mono-talk.locale", "en");
+  container = document.createElement("div");
+  document.body.append(container);
+  root = null;
+});
+
+afterEach(async () => {
+  await unmount();
+  container.remove();
+});
+
+async function unmount(): Promise<void> {
+  if (root !== null) {
+    const mounted = root;
+    root = null;
+    await act(async () => {
+      mounted.unmount();
+    });
+  }
+}
+
+async function render(who: MeResponse): Promise<void> {
+  const element: ReactElement = createElement(
+    I18nProvider,
+    null,
+    createElement(ProfileButton, {
+      me: who,
+      onLogout: () => {
+        logouts += 1;
+      },
+      onNavigate: (path: string) => {
+        navigations.push(path);
+      },
+    }),
+  );
+  await act(async () => {
+    root = createRoot(container);
+    root.render(element);
+  });
+}
+
+async function dispatch(target: EventTarget, event: Event): Promise<void> {
+  await act(async () => {
+    target.dispatchEvent(event);
+  });
+}
+
+async function click(target: Element): Promise<void> {
+  await dispatch(
+    target,
+    new globalThis.window.MouseEvent("click", {
+      bubbles: true,
+      cancelable: true,
+    }),
+  );
+}
+
+async function pressEscape(): Promise<void> {
+  await dispatch(
+    document,
+    new globalThis.window.KeyboardEvent("keydown", {
+      key: "Escape",
+      bubbles: true,
+      cancelable: true,
+    }),
+  );
+}
+
+function trigger(): HTMLButtonElement {
+  const element = container.querySelector<HTMLButtonElement>(
+    '[data-testid="profile-button"]',
+  );
+  if (element === null) {
+    throw new Error("the profile trigger must be rendered");
+  }
+  return element;
+}
+
+function dialog(): HTMLElement | null {
+  return container.querySelector<HTMLElement>('[role="dialog"]');
+}
+
+function backdrop(): HTMLElement {
+  const panel = dialog();
+  const element = panel?.parentElement ?? null;
+  if (element === null) {
+    throw new Error("the dialog backdrop must be rendered");
+  }
+  return element;
+}
+
+async function open(who: MeResponse): Promise<void> {
+  await render(who);
+  await click(trigger());
+}
+
+function buttonByText(label: string): HTMLButtonElement {
+  const panel = dialog();
+  const button = Array.from(panel?.querySelectorAll("button") ?? []).find(
+    (element) => element.textContent === label,
+  );
+  if (button === undefined) {
+    throw new Error(`no dialog button labelled ${label}`);
+  }
+  return button as HTMLButtonElement;
+}
+
+function badges(): string[] {
+  return Array.from(dialog()?.querySelectorAll("span") ?? []).map(
+    (element) => element.textContent ?? "",
+  );
+}
+
+describe("ProfileButton trigger and dialog", () => {
+  test("the trigger opens the dialog and moves focus into it", async () => {
+    await render(RIDER);
+
+    expect(trigger().getAttribute("aria-haspopup")).toBe("dialog");
+    expect(trigger().getAttribute("aria-expanded")).toBe("false");
+    // The avatar initial is part of the trigger; the name follows it.
+    expect(trigger().textContent).toContain("Mira Rider");
+    expect(dialog()).toBeNull();
+
+    await click(trigger());
+
+    expect(trigger().getAttribute("aria-expanded")).toBe("true");
+    expect(dialog()).not.toBeNull();
+    expect(dialog()?.getAttribute("aria-modal")).toBe("true");
+    expect(dialog()?.textContent).toContain("Mira Rider");
+    expect(dialog()?.textContent).toContain("rider@example.com");
+    expect(document.activeElement).not.toBeNull();
+    expect(dialog()?.contains(document.activeElement)).toBe(true);
+  });
+
+  test("an admin sees the Admin badge and a rider sees Rider", async () => {
+    await open(ADMIN);
+    expect(badges().filter((text) => text === "Admin")).toHaveLength(1);
+    expect(badges()).not.toContain("Rider");
+    await unmount();
+
+    await open(RIDER);
+    expect(badges().filter((text) => text === "Rider")).toHaveLength(1);
+    expect(badges()).not.toContain("Admin");
+  });
+
+  test("the admin entry appears only for an admin", async () => {
+    await open(RIDER);
+    expect(
+      Array.from(dialog()?.querySelectorAll("button") ?? []).map(
+        (element) => element.textContent,
+      ),
+    ).not.toContain("Admin");
+    await unmount();
+
+    await open(ADMIN);
+    expect(buttonByText("Admin")).toBeDefined();
+    expect(navigations).toEqual([]);
+  });
+});
+
+describe("ProfileButton language switch", () => {
+  test("switching to RU changes the locale and persists it", async () => {
+    await open(RIDER);
+    expect(document.documentElement.lang).toBe("en");
+    expect(badges()).toContain("Rider");
+
+    const ruButton = dialog()?.querySelector<HTMLButtonElement>(
+      '[aria-label="Switch language to RU"]',
+    );
+    expect(ruButton).not.toBeNull();
+    await click(ruButton as HTMLButtonElement);
+
+    expect(globalThis.localStorage.getItem("mono-talk.locale")).toBe("ru");
+    expect(document.documentElement.lang).toBe("ru");
+    expect(ruButton?.getAttribute("aria-pressed")).toBe("true");
+    expect(
+      dialog()
+        ?.querySelector('[aria-label="Переключить язык на EN"]')
+        ?.getAttribute("aria-pressed"),
+    ).toBe("false");
+    expect(badges()).toContain("Участник");
+    // The dialog stayed open across the switch.
+    expect(dialog()).not.toBeNull();
+
+    // A freshly mounted provider reads the stored locale back.
+    await unmount();
+    await open(RIDER);
+    expect(document.documentElement.lang).toBe("ru");
+    expect(badges()).toContain("Участник");
+  });
+
+  test("switching back to EN changes the locale and persists it", async () => {
+    globalThis.localStorage.setItem("mono-talk.locale", "ru");
+    await open(ADMIN);
+    expect(document.documentElement.lang).toBe("ru");
+    expect(badges()).toContain("Администратор");
+
+    const enButton = dialog()?.querySelector<HTMLButtonElement>(
+      '[aria-label="Переключить язык на EN"]',
+    );
+    expect(enButton).not.toBeNull();
+    await click(enButton as HTMLButtonElement);
+
+    expect(globalThis.localStorage.getItem("mono-talk.locale")).toBe("en");
+    expect(document.documentElement.lang).toBe("en");
+    expect(badges()).toContain("Admin");
+  });
+});
+
+describe("ProfileButton entries and dismissal", () => {
+  test("the admin entry navigates to /admin and closes the dialog", async () => {
+    await open(ADMIN);
+
+    await click(buttonByText("Admin"));
+
+    expect(navigations).toEqual(["/admin"]);
+    expect(dialog()).toBeNull();
+  });
+
+  test("Logout calls onLogout once and closes the dialog", async () => {
+    await open(RIDER);
+
+    await click(buttonByText("Log out"));
+
+    expect(logouts).toBe(1);
+    expect(navigations).toEqual([]);
+    expect(dialog()).toBeNull();
+  });
+
+  test("Escape closes the dialog and returns focus to the trigger", async () => {
+    await open(RIDER);
+
+    await pressEscape();
+
+    expect(dialog()).toBeNull();
+    expect(document.activeElement).toBe(trigger());
+  });
+
+  test("a backdrop click closes the dialog and returns focus to the trigger", async () => {
+    await open(RIDER);
+
+    await click(backdrop());
+
+    expect(dialog()).toBeNull();
+    expect(document.activeElement).toBe(trigger());
+  });
+
+  test("a click inside the dialog does not close it", async () => {
+    await open(RIDER);
+
+    await click(dialog() as HTMLElement);
+
+    expect(dialog()).not.toBeNull();
+    expect(document.activeElement).not.toBe(trigger());
+  });
+});
