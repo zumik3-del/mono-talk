@@ -10,6 +10,8 @@ import {
 import { enMessages, type MessageKey, type Messages } from "./messages/en";
 import { ruMessages } from "./messages/ru";
 
+export type { MessageKey } from "./messages/en";
+
 export const LOCALES = ["ru", "en"] as const;
 
 export type Locale = (typeof LOCALES)[number];
@@ -87,4 +89,13 @@ export function useI18n(): I18nContextValue {
     throw new Error("useI18n must be used inside <I18nProvider>");
   }
   return value;
+}
+
+/**
+ * Maps a server error code to its `errors.<CODE>` message key, falling back to
+ * `errors.INTERNAL` for unknown codes (design §8.9).
+ */
+export function errorMessageKey(code: string | null): MessageKey {
+  const key = `errors.${code ?? "INTERNAL"}`;
+  return key in enMessages ? (key as MessageKey) : "errors.INTERNAL";
 }

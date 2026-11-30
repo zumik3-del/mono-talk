@@ -1,148 +1,210 @@
 import { useCallback, useEffect, useState } from "react";
-import type { HealthResponse } from "@mono-talk/shared";
-import { fetchHealth } from "./api/health";
-import { LOCALES, useI18n } from "./i18n";
+import type { MeResponse } from "@mono-talk/shared";
+import { fetchMe, logout } from "./api/auth";
+import { ApiRequestError } from "./api/client";
+import { AuthShell } from "./components/AuthShell";
+import { useI18n } from "./i18n";
+import { AdminScreen } from "./screens/AdminScreen";
+import { HomeScreen } from "./screens/HomeScreen";
+import { LoginScreen } from "./screens/LoginScreen";
+import { NoAccessScreen } from "./screens/NoAccessScreen";
 
-type HealthState =
+type AuthState =
   | { readonly kind: "loading" }
-  | { readonly kind: "ready"; readonly health: HealthResponse }
-  | { readonly kind: "error" };
+  | { readonly kind: "error" }
+  | { readonly kind: "unauthenticated"; readonly expired: boolean }
+  | { readonly kind: "denied" }
+  | { readonly kind: "authenticated"; readonly me: MeResponse };
 
-function formatUptime(
-  seconds: number,
-  t: ReturnType<typeof useI18n>["t"],
-): string {
-  const whole = Math.max(0, Math.floor(seconds));
-  const minutes = Math.floor(whole / 60);
-  const rest = whole % 60;
-  return minutes > 0
-    ? t("uptimeWithMinutes", { minutes, seconds: rest })
-    : t("uptimeSeconds", { seconds: rest });
-}
-
-export function App() {
-  const { locale, setLocale, t } = useI18n();
-  const [state, setState] = useState<HealthState>({ kind: "loading" });
-  const [attempt, setAttempt] = useState(0);
+/** Minimal history-based pathname hook; the app has no router dependency. */
+function usePathname(): [string, (next: string) => void] {
+  const [pathname, setPathname] = useState<string>(
+    () => globalThis.location.pathname,
+  );
 
   useEffect(() => {
-    const controller = new AbortController();
-    setState({ kind: "loading" });
-    fetchHealth(controller.signal)
-      .then((health) => {
-        setState({ kind: "ready", health });
+    const onPopState = (): void => {
+      setPathname(globalThis.location.pathname);
+    };
+    globalThis.addEventListener("popstate", onPopState);
+    return () => {
+      globalThis.removeEventListener("popstate", onPopState);
+    };
+  }, []);
+
+  const navigate = useCallback((next: string): void => {
+    if (globalThis.location.pathname !== next) {
+      globalThis.history.pushState({}, "", next);
+    }
+    setPathname(next);
+  }, []);
+
+  return [pathname, navigate];
+}
+
+function ForbiddenScreen({
+  onBack,
+  onLogout,
+}: {
+  readonly onBack: () => void;
+  readonly onLogout: () => void;
+}) {
+  const { t } = useI18n();
+  return (
+    <div className="min-h-screen bg-slate-950 text-slate-100">
+      <main className="mx-auto flex min-h-screen max-w-md flex-col justify-center gap-4 px-5 py-8">
+        <h1 className="text-2xl font-semibold">{t("forbiddenTitle")}</h1>
+        <p className="text-sm text-slate-400">{t("forbiddenBody")}</p>
+        <div className="flex gap-2">
+          <button
+            type="button"
+            onClick={onBack}
+            className="rounded-lg border border-slate-700 px-3 py-2 text-sm text-slate-200"
+          >
+            {t("backHome")}
+          </button>
+          <button
+            type="button"
+            onClick={onLogout}
+            className="rounded-lg border border-slate-700 px-3 py-2 text-sm text-slate-200"
+          >
+            {t("logout")}
+          </button>
+        </div>
+      </main>
+    </div>
+  );
+}
+
+/**
+ * Session-aware routing (design §8.2).
+ *
+ * The first `/api/me` decides between the login screen, the no-access screen
+ * and the signed-in shell; the admin screen is additionally gated on
+ * `isAdmin` (the API enforces the same rule independently).
+ */
+export function App() {
+  const { t } = useI18n();
+  const [auth, setAuth] = useState<AuthState>({ kind: "loading" });
+  const [attempt, setAttempt] = useState(0);
+  const [pathname, navigate] = usePathname();
+
+  useEffect(() => {
+    let cancelled = false;
+    setAuth({ kind: "loading" });
+    fetchMe()
+      .then((me) => {
+        if (!cancelled) {
+          setAuth({ kind: "authenticated", me });
+        }
       })
       .catch((error: unknown) => {
-        if (controller.signal.aborted) {
+        if (cancelled) {
           return;
         }
-        console.error("health request failed", error);
-        setState({ kind: "error" });
+        if (error instanceof ApiRequestError) {
+          if (error.code === "UNAUTHENTICATED") {
+            setAuth({ kind: "unauthenticated", expired: false });
+            return;
+          }
+          if (error.code === "NOT_ALLOWED") {
+            setAuth({ kind: "denied" });
+            return;
+          }
+        }
+        console.error("session request failed", error);
+        setAuth({ kind: "error" });
       });
     return () => {
-      controller.abort();
+      cancelled = true;
     };
   }, [attempt]);
 
-  const retry = useCallback(() => {
-    setAttempt((current) => current + 1);
-  }, []);
+  useEffect(() => {
+    if (auth.kind === "unauthenticated" && pathname !== "/login") {
+      navigate("/login");
+    } else if (auth.kind === "denied" && pathname !== "/no-access") {
+      navigate("/no-access");
+    } else if (
+      auth.kind === "authenticated" &&
+      (pathname === "/login" || pathname === "/no-access")
+    ) {
+      navigate("/");
+    }
+  }, [auth.kind, pathname, navigate]);
+
+  const handleLogout = useCallback(async (): Promise<void> => {
+    try {
+      await logout();
+    } catch {
+      // The cookie may already be gone; fall through to the local reset.
+    }
+    setAuth({ kind: "unauthenticated", expired: false });
+    navigate("/login");
+  }, [navigate]);
+
+  const requestLogout = useCallback((): void => {
+    void handleLogout();
+  }, [handleLogout]);
+
+  if (auth.kind === "loading") {
+    return (
+      <AuthShell>
+        <p className="text-sm text-slate-400">{t("loadingSession")}</p>
+      </AuthShell>
+    );
+  }
+
+  if (auth.kind === "error") {
+    return (
+      <AuthShell>
+        <p className="text-sm text-rose-400">{t("sessionError")}</p>
+        <button
+          type="button"
+          onClick={() => {
+            setAttempt((current) => current + 1);
+          }}
+          className="mt-4 rounded-lg border border-slate-700 px-3 py-2 text-sm text-slate-200"
+        >
+          {t("retry")}
+        </button>
+      </AuthShell>
+    );
+  }
+
+  if (auth.kind === "unauthenticated") {
+    return <LoginScreen expired={auth.expired} />;
+  }
+
+  if (auth.kind === "denied") {
+    return <NoAccessScreen />;
+  }
+
+  if (pathname.startsWith("/admin")) {
+    if (!auth.me.user.isAdmin) {
+      return (
+        <ForbiddenScreen
+          onBack={() => {
+            navigate("/");
+          }}
+          onLogout={requestLogout}
+        />
+      );
+    }
+    return (
+      <AdminScreen
+        me={auth.me}
+        onLogout={requestLogout}
+        onNavigate={navigate}
+      />
+    );
+  }
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100">
-      <main className="mx-auto flex min-h-screen max-w-md flex-col gap-6 px-5 py-8">
-        <header className="flex items-start justify-between gap-4">
-          <div>
-            <h1 className="text-2xl font-semibold tracking-tight">
-              {t("appName")}
-            </h1>
-            <p className="text-sm text-slate-400">{t("tagline")}</p>
-          </div>
-          <div
-            className="flex gap-1 rounded-full border border-slate-800 p-1"
-            role="group"
-            aria-label={t("languageLabel")}
-          >
-            {LOCALES.map((code) => (
-              <button
-                key={code}
-                type="button"
-                onClick={() => {
-                  setLocale(code);
-                }}
-                aria-pressed={code === locale}
-                aria-label={t("switchTo", { language: code.toUpperCase() })}
-                className={
-                  code === locale
-                    ? "rounded-full bg-emerald-500 px-3 py-1 text-xs font-semibold text-slate-950"
-                    : "rounded-full px-3 py-1 text-xs font-semibold text-slate-400"
-                }
-              >
-                {code.toUpperCase()}
-              </button>
-            ))}
-          </div>
-        </header>
-
-        {/*
-          TODO(ptt): replace with the real push-to-talk control - pointer
-          events, audio capture and LiveKit publishing.
-        */}
-        <section className="flex flex-col items-center gap-3 rounded-2xl border border-slate-800 bg-slate-900/60 p-6">
-          <button
-            type="button"
-            disabled
-            className="grid h-36 w-36 place-items-center rounded-full border border-slate-700 bg-slate-800 text-sm font-semibold text-slate-300"
-          >
-            {t("pttLabel")}
-          </button>
-          <p className="text-center text-xs text-slate-500">{t("pttHint")}</p>
-        </section>
-
-        <section className="rounded-2xl border border-slate-800 p-4">
-          <div className="mb-3 flex items-center justify-between">
-            <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-400">
-              {t("healthTitle")}
-            </h2>
-            {state.kind === "error" ? (
-              <button
-                type="button"
-                onClick={retry}
-                className="rounded-md border border-slate-700 px-2 py-1 text-xs text-slate-300"
-              >
-                {t("healthRetry")}
-              </button>
-            ) : null}
-          </div>
-
-          {state.kind === "loading" ? (
-            <p className="text-sm text-slate-400">{t("healthLoading")}</p>
-          ) : null}
-
-          {state.kind === "error" ? (
-            <p className="text-sm text-rose-400">{t("healthError")}</p>
-          ) : null}
-
-          {state.kind === "ready" ? (
-            <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
-              <dt className="text-slate-500">{t("healthStatus")}</dt>
-              <dd className="font-mono text-emerald-400">
-                {state.health.status}
-              </dd>
-              <dt className="text-slate-500">{t("healthVersion")}</dt>
-              <dd className="font-mono">{state.health.version}</dd>
-              <dt className="text-slate-500">{t("healthUptime")}</dt>
-              <dd className="font-mono">
-                {formatUptime(state.health.uptime, t)}
-              </dd>
-            </dl>
-          ) : null}
-        </section>
-
-        <footer className="mt-auto text-center text-xs text-slate-600">
-          {t("footerNote")}
-        </footer>
-      </main>
-    </div>
+    <HomeScreen
+      me={auth.me}
+      onLogout={requestLogout}
+      onNavigate={navigate}
+    />
   );
 }

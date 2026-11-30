@@ -20,6 +20,13 @@ export interface LiveKitConfig {
   readonly apiSecret: string | null;
 }
 
+export interface GoogleConfig {
+  /** OAuth client id; public by design, sent to the browser. */
+  readonly clientId: string | null;
+  /** OAuth client secret; server-only (design §11.1). */
+  readonly clientSecret: string | null;
+}
+
 export interface ApiConfig {
   readonly host: string;
   readonly port: number;
@@ -28,6 +35,11 @@ export interface ApiConfig {
   readonly logLevel: LogLevel;
   /** Lowercased ADMIN_EMAIL; null outside production when unset (bootstrap skipped). */
   readonly adminEmail: string | null;
+  /** Public origin of the PWA; Origin/CSRF checks compare against it (design §6.4). */
+  readonly appOrigin: string;
+  /** Salt for hashing IPs and emails before logging (design §11.4). */
+  readonly sessionIpSalt: string;
+  readonly google: GoogleConfig;
   readonly livekit: LiveKitConfig;
 }
 
@@ -48,12 +60,22 @@ const DEFAULTS = {
   port: 3000,
   databasePath: "./data/mono-talk.db",
   logLevel: "info",
+  /** Vite dev server origin; production must set APP_ORIGIN explicitly. */
+  appOrigin: "http://localhost:5173",
+  /** Dev-only salt; production must set SESSION_IP_SALT explicitly. */
+  sessionIpSalt: "mono-talk-dev-salt",
 } as const satisfies {
   host: string;
   port: number;
   databasePath: string;
   logLevel: LogLevel;
+  appOrigin: string;
+  sessionIpSalt: string;
 };
+
+function isProduction(env: Environment): boolean {
+  return readString(env, CONFIG_KEYS.nodeEnv) === "production";
+}
 
 function readString(env: Environment, key: ConfigKey): string | null {
   const raw = env[key];
@@ -62,6 +84,24 @@ function readString(env: Environment, key: ConfigKey): string | null {
   }
   const trimmed = raw.trim();
   return trimmed.length === 0 ? null : trimmed;
+}
+
+function readRequired(
+  env: Environment,
+  key: ConfigKey,
+  fallback: string,
+): string {
+  const value = readString(env, key);
+  if (value === null) {
+    if (isProduction(env)) {
+      throw new ConfigError(
+        key,
+        `is required when ${CONFIG_KEYS.nodeEnv}=production`,
+      );
+    }
+    return fallback;
+  }
+  return value;
 }
 
 function readPort(env: Environment): number {
@@ -94,6 +134,56 @@ function readLogLevel(env: Environment): LogLevel {
   return match;
 }
 
+function readAppOrigin(env: Environment): string {
+  const raw = readRequired(env, CONFIG_KEYS.appOrigin, DEFAULTS.appOrigin);
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new ConfigError(
+      CONFIG_KEYS.appOrigin,
+      `expected an absolute http(s) URL, got "${raw}"`,
+    );
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    throw new ConfigError(
+      CONFIG_KEYS.appOrigin,
+      `expected an http(s) origin, got "${raw}"`,
+    );
+  }
+  // Origins never carry a path, query or trailing slash (design §6.4).
+  return parsed.origin;
+}
+
+function readSessionIpSalt(env: Environment): string {
+  return readRequired(
+    env,
+    CONFIG_KEYS.sessionIpSalt,
+    DEFAULTS.sessionIpSalt,
+  );
+}
+
+function readGoogleConfig(env: Environment): GoogleConfig {
+  const clientId = readString(env, CONFIG_KEYS.googleClientId);
+  const clientSecret = readString(env, CONFIG_KEYS.googleClientSecret);
+
+  if ((clientId === null) !== (clientSecret === null)) {
+    throw new ConfigError(
+      CONFIG_KEYS.googleClientId,
+      `${CONFIG_KEYS.googleClientId} and ${CONFIG_KEYS.googleClientSecret} must be set together`,
+    );
+  }
+
+  if (clientId === null && isProduction(env)) {
+    throw new ConfigError(
+      CONFIG_KEYS.googleClientId,
+      `is required when ${CONFIG_KEYS.nodeEnv}=production`,
+    );
+  }
+
+  return { clientId, clientSecret };
+}
+
 function readLiveKitConfig(env: Environment): LiveKitConfig {
   const url = readString(env, CONFIG_KEYS.livekitUrl);
   const apiKey = readString(env, CONFIG_KEYS.livekitApiKey);
@@ -115,10 +205,7 @@ function readAdminEmail(env: Environment): string | null {
 
   // Production has no safe default for the single admin: a missing value
   // would silently leave the allowlist without its bootstrap row.
-  if (
-    adminEmail === null &&
-    readString(env, CONFIG_KEYS.nodeEnv) === "production"
-  ) {
+  if (adminEmail === null && isProduction(env)) {
     throw new ConfigError(
       CONFIG_KEYS.adminEmail,
       `is required when ${CONFIG_KEYS.nodeEnv}=production`,
@@ -137,6 +224,9 @@ export function loadConfig(env: Environment = process.env): ApiConfig {
       readString(env, CONFIG_KEYS.databasePath) ?? DEFAULTS.databasePath,
     logLevel: readLogLevel(env),
     adminEmail: readAdminEmail(env),
+    appOrigin: readAppOrigin(env),
+    sessionIpSalt: readSessionIpSalt(env),
+    google: Object.freeze(readGoogleConfig(env)),
     livekit: Object.freeze(readLiveKitConfig(env)),
   });
 }

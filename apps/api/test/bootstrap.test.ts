@@ -122,7 +122,47 @@ describe("loadConfig", () => {
       loadConfig({
         NODE_ENV: "production",
         ADMIN_EMAIL: "Boss@Example.com",
+        APP_ORIGIN: "https://talk.example.com",
+        SESSION_IP_SALT: "test-salt",
+        GOOGLE_CLIENT_ID: "client-id",
+        GOOGLE_CLIENT_SECRET: "client-secret",
       }).adminEmail,
     ).toBe("boss@example.com");
+  });
+
+  test("normalizes APP_ORIGIN and defaults it outside production", () => {
+    expect(loadConfig({}).appOrigin).toBe("http://localhost:5173");
+    expect(
+      loadConfig({ APP_ORIGIN: "https://Talk.Example.com/path/" }).appOrigin,
+    ).toBe("https://talk.example.com");
+    expect(() => loadConfig({ APP_ORIGIN: "not a url" })).toThrow(ConfigError);
+    expect(() => loadConfig({ APP_ORIGIN: "ftp://example.com" })).toThrow(
+      ConfigError,
+    );
+  });
+
+  test("requires Google credentials as a pair and in production", () => {
+    expect(() =>
+      loadConfig({
+        NODE_ENV: "production",
+        ADMIN_EMAIL: "boss@example.com",
+        APP_ORIGIN: "https://talk.example.com",
+        SESSION_IP_SALT: "salt",
+      }),
+    ).toThrow(ConfigError);
+    expect(() => loadConfig({ GOOGLE_CLIENT_ID: "id" })).toThrow(ConfigError);
+    expect(() => loadConfig({ GOOGLE_CLIENT_SECRET: "secret" })).toThrow(
+      ConfigError,
+    );
+    expect(
+      loadConfig({
+        GOOGLE_CLIENT_ID: "id",
+        GOOGLE_CLIENT_SECRET: "secret",
+      }).google,
+    ).toEqual({ clientId: "id", clientSecret: "secret" });
+    expect(loadConfig({}).google).toEqual({
+      clientId: null,
+      clientSecret: null,
+    });
   });
 });

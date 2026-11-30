@@ -15,6 +15,13 @@ services:
       PORT: "3000"
       DATABASE_PATH: /data/mono-talk.db
       LOG_LEVEL: ${LOG_LEVEL:-info}
+      # Required in production (the image sets NODE_ENV=production): auth and
+      # CSRF checks cannot run without them. See .env.example.
+      ADMIN_EMAIL: ${ADMIN_EMAIL:?ADMIN_EMAIL must be set}
+      APP_ORIGIN: ${APP_ORIGIN:?APP_ORIGIN must be set}
+      SESSION_IP_SALT: ${SESSION_IP_SALT:?SESSION_IP_SALT must be set}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:?GOOGLE_CLIENT_ID must be set}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:?GOOGLE_CLIENT_SECRET must be set}
       LIVEKIT_URL: ${LIVEKIT_URL:-ws://livekit:7880}
       LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:-devkey}
       LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:-secret}

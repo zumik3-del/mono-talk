@@ -11,7 +11,7 @@ import {
 } from "@mono-talk/shared";
 import type { ApiConfig } from "./config";
 import type { DatabaseHandle } from "./db/client";
-import { authRoutes } from "./auth";
+import { authRoutes, type AuthOverrides } from "./auth";
 import { roomsRoutes } from "./rooms";
 
 export interface AppDependencies {
@@ -23,7 +23,15 @@ export interface AppDependencies {
   readonly database: DatabaseHandle;
   /** Validated runtime configuration, including secrets the plugins need. */
   readonly config: ApiConfig;
+  /**
+   * Test seams for the auth plugin (Google boundary, clock, logger,
+   * revocation). Production leaves this unset and the plugin builds defaults.
+   */
+  readonly auth?: AuthOverrides;
 }
+
+/** Methods that must carry a same-origin `Origin` header (design §6.4). */
+const MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
 /** Maps Elysia's framework error codes onto the shared contract. */
 function toErrorCode(code: string | number): ErrorCode {
@@ -69,24 +77,20 @@ export function createApp(deps: AppDependencies) {
       set.headers[REQUEST_ID_HEADER] = requestId;
       return { requestId };
     })
-    .use(authRoutes({ db: deps.database.db, config: deps.config }))
-    .use(roomsRoutes({ db: deps.database.db, config: deps.config }))
-    .get(
-      "/",
-      (): { name: string; version: string } => ({
-        name: "mono-talk-api",
-        version: deps.version,
-      }),
-    )
-    .get(
-      "/healthz",
-      (): HealthResponse => ({
-        status: "ok",
-        version: deps.version,
-        uptime: Math.floor(deps.uptime()),
-      }),
-    )
+    // CSRF layer for every mutating route, including plugin routes: the
+    // Origin must equal APP_ORIGIN and a missing header is a mismatch.
+    .onBeforeHandle({ as: "global" }, ({ request }) => {
+      if (!MUTATING_METHODS.has(request.method)) {
+        return;
+      }
+      if (request.headers.get("origin") !== deps.config.appOrigin) {
+        throw new ApiError("CSRF_ORIGIN_MISMATCH");
+      }
+    })
+    // Registered before the feature plugins: a global handler added afterwards
+    // does not reach routes that were already mounted.
     .onError(
+      { as: "global" },
       ({ code, error, requestId, set }): ApiErrorBody => {
         // A parse error happens before `derive` runs, so the id can be absent.
         const id = requestId ?? randomUUID();
@@ -108,5 +112,28 @@ export function createApp(deps: AppDependencies) {
           },
         };
       },
+    )
+    .use(
+      authRoutes({
+        db: deps.database.db,
+        config: deps.config,
+        ...(deps.auth ?? {}),
+      }),
+    )
+    .use(roomsRoutes({ db: deps.database.db, config: deps.config }))
+    .get(
+      "/",
+      (): { name: string; version: string } => ({
+        name: "mono-talk-api",
+        version: deps.version,
+      }),
+    )
+    .get(
+      "/healthz",
+      (): HealthResponse => ({
+        status: "ok",
+        version: deps.version,
+        uptime: Math.floor(deps.uptime()),
+      }),
     );
 }
