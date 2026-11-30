@@ -31,18 +31,27 @@ export interface RequestAuthenticatorDependencies {
   readonly db: BunSQLiteDatabase<typeof schema>;
   readonly config: ApiConfig;
   readonly clock: Clock;
+  /**
+   * Shared session store. app.ts passes the same instance used by login,
+   * admin and rooms; when omitted (direct guard tests) one is built here.
+   */
+  readonly sessionService?: SessionService;
+  /**
+   * Shared rate-limit store. app.ts passes the same instance used by the auth
+   * and rooms plugins, so the `api` bucket is truly global; when omitted one
+   * is built here.
+   */
+  readonly limiter?: FixedWindowRateLimiter;
 }
 
 /** Builds one authenticator instance; share it across plugins so the `api` rate-limit bucket is shared too. */
 export function createRequestAuthenticator(
   deps: RequestAuthenticatorDependencies,
 ): RequestAuthenticator {
-  const sessionService = new SessionService(
-    deps.db,
-    deps.config,
-    deps.clock,
-  );
-  const limiter = new FixedWindowRateLimiter(deps.clock);
+  const sessionService =
+    deps.sessionService ??
+    new SessionService(deps.db, deps.config, deps.clock);
+  const limiter = deps.limiter ?? new FixedWindowRateLimiter(deps.clock);
 
   return (request, headers) => {
     const token = readCookie(

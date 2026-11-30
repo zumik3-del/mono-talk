@@ -14,7 +14,9 @@ import type { DatabaseHandle } from "./db/client";
 import { authRoutes, type AuthOverrides } from "./auth";
 import { systemClock } from "./auth/clock";
 import { createRequestAuthenticator } from "./auth/guard";
+import { FixedWindowRateLimiter } from "./auth/rate-limit";
 import { noopRevocationHook } from "./auth/revocation";
+import { SessionService } from "./auth/sessions";
 import { MUTATING_METHODS } from "./http/methods";
 import { createLogger, type Logger } from "./logging";
 import {
@@ -23,6 +25,7 @@ import {
   createLiveKitService,
   createLiveKitWebhookVerifier,
   roomsRoutes,
+  withLiveKitDeadlines,
   type RoomsOverrides,
 } from "./rooms";
 
@@ -110,10 +113,19 @@ export function createApp(deps: AppDependencies) {
   const clock = deps.auth?.clock ?? systemClock;
   // `rooms`-supplied values win even when null, so a test can disable LiveKit
   // explicitly while the config still carries keys.
-  const livekit =
+  const resolvedLivekit =
     deps.rooms?.livekit !== undefined
       ? deps.rooms.livekit
       : createLiveKitService(deps.config);
+  // Bound every LiveKit call once, here: the real adapter and an injected test
+  // fake are bounded alike, and the revocation hook shares the same instance.
+  const livekit =
+    resolvedLivekit === null
+      ? null
+      : withLiveKitDeadlines(
+          resolvedLivekit,
+          deps.rooms?.livekitDeadlines ?? {},
+        );
   const webhookVerifier =
     deps.rooms?.webhookVerifier !== undefined
       ? deps.rooms.webhookVerifier
@@ -131,12 +143,21 @@ export function createApp(deps: AppDependencies) {
   // The auth no-op hook must never be the production ejection path (§3.4).
   assertProductionLiveKit(deps.production ?? false, deps.config, revocation);
 
-  // One authenticator for both plugins: the session and allowlist checks are
-  // the auth plugin's, and the `api` rate-limit bucket stays shared.
+  // One session store and one rate-limit store for the whole process: the
+  // guard, login/admin and rooms all share them instead of each building a
+  // private copy, so a bucket or a session helper never diverges per plugin.
+  const sessionService = new SessionService(
+    deps.database.db,
+    deps.config,
+    clock,
+  );
+  const limiter = new FixedWindowRateLimiter(clock);
   const authenticate = createRequestAuthenticator({
     db: deps.database.db,
     config: deps.config,
     clock,
+    sessionService,
+    limiter,
   });
 
   return new Elysia({ name: "mono-talk-api" })
@@ -195,6 +216,8 @@ export function createApp(deps: AppDependencies) {
         ...(deps.auth ?? {}),
         revocation,
         authenticate,
+        sessionService,
+        limiter,
       }),
     )
     .use(
@@ -206,6 +229,7 @@ export function createApp(deps: AppDependencies) {
         livekit,
         webhookVerifier,
         logger,
+        limiter,
       }),
     )
     .get(
