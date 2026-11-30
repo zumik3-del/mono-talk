@@ -82,6 +82,8 @@ describe("DEV_LOGIN_* outside production", () => {
     expect(
       loadConfig({
         NODE_ENV: "test",
+        APP_ORIGIN: "https://talk.example.com",
+        SESSION_IP_SALT: "s".repeat(32),
         DEV_LOGIN_EMAIL: "dev@example.com",
         DEV_LOGIN_PASSWORD: "dev-password",
       }).devLogin,
@@ -94,6 +96,8 @@ describe("DEV_LOGIN_* outside production", () => {
     expect(
       loadConfig({
         NODE_ENV: "test",
+        APP_ORIGIN: "https://talk.example.com",
+        SESSION_IP_SALT: "s".repeat(32),
         DEV_LOGIN_EMAIL: "dev@example.com",
         DEV_LOGIN_PASSWORD: "dev-password",
         DEV_LOGIN_SECOND_EMAIL: "dev2@example.com",
@@ -111,6 +115,8 @@ describe("DEV_LOGIN_* outside production", () => {
     expect(
       loadConfig({
         NODE_ENV: "test",
+        APP_ORIGIN: "https://talk.example.com",
+        SESSION_IP_SALT: "s".repeat(32),
         DEV_LOGIN_SECOND_EMAIL: "dev2@example.com",
         DEV_LOGIN_SECOND_PASSWORD: "dev-password-2",
       }).devLogin,
@@ -157,5 +163,98 @@ describe("DEV_LOGIN_* outside production", () => {
         DEV_LOGIN_SECOND_PASSWORD: "dev-password-2",
       }),
     ).toThrow(ConfigError);
+  });
+});
+
+describe("DEV_LOGIN_* deployment guards", () => {
+  /**
+   * A dev-login pair makes the deployment-strength secrets mandatory without
+   * NODE_ENV=production; `NODE_ENV` is deliberately absent from these fixtures.
+   */
+  const STRICT_ENV = {
+    APP_ORIGIN: "https://talk.example.com",
+    SESSION_IP_SALT: "s".repeat(32),
+  } as const;
+  const DEV_LOGIN_PAIR = {
+    DEV_LOGIN_EMAIL: "dev@example.com",
+    DEV_LOGIN_PASSWORD: "dev-password",
+  } as const;
+  const SECOND_PAIR = {
+    DEV_LOGIN_SECOND_EMAIL: "dev2@example.com",
+    DEV_LOGIN_SECOND_PASSWORD: "dev-password-2",
+  } as const;
+
+  function devLoginEnv(
+    overrides: Record<string, string>,
+  ): Record<string, string> {
+    return { ...STRICT_ENV, ...DEV_LOGIN_PAIR, ...overrides };
+  }
+
+  function errorFrom(env: Record<string, string>): ConfigError {
+    try {
+      loadConfig(env);
+    } catch (error) {
+      if (error instanceof ConfigError) {
+        return error;
+      }
+      throw error;
+    }
+    throw new Error("expected ConfigError");
+  }
+
+  test("requires an https APP_ORIGIN when a pair is configured", () => {
+    const error = errorFrom(
+      devLoginEnv({ APP_ORIGIN: "http://talk.example.com" }),
+    );
+    expect(error.key).toBe("APP_ORIGIN");
+    expect(error.message).toContain(
+      "must use https when a DEV_LOGIN_* pair is configured",
+    );
+    expect(loadConfig(devLoginEnv({})).appOrigin).toBe(
+      "https://talk.example.com",
+    );
+  });
+
+  test("requires the production SESSION_IP_SALT length when a pair is configured", () => {
+    expect(errorFrom(devLoginEnv({ SESSION_IP_SALT: "s".repeat(31) })).key).toBe(
+      "SESSION_IP_SALT",
+    );
+    // The development default is shorter than the minimum and fails as well.
+    expect(() =>
+      loadConfig(devLoginEnv({ SESSION_IP_SALT: "mono-talk-dev-salt" })),
+    ).toThrow(ConfigError);
+    expect(loadConfig(devLoginEnv({})).sessionIpSalt).toBe("s".repeat(32));
+  });
+
+  test("applies the guards to the second pair alone and with NODE_ENV unset", () => {
+    expect(() =>
+      loadConfig({
+        ...STRICT_ENV,
+        APP_ORIGIN: "http://localhost:5173",
+        ...SECOND_PAIR,
+      }),
+    ).toThrow(ConfigError);
+    expect(() =>
+      loadConfig({ ...STRICT_ENV, SESSION_IP_SALT: "short", ...SECOND_PAIR }),
+    ).toThrow(ConfigError);
+  });
+
+  test("starts with correct values and NODE_ENV unset", () => {
+    const config = loadConfig(devLoginEnv({}));
+    expect(config.appOrigin).toBe("https://talk.example.com");
+    expect(config.sessionIpSalt).toBe("s".repeat(32));
+    expect(config.devLogin).toEqual({
+      accounts: [{ email: "dev@example.com", password: "dev-password" }],
+    });
+  });
+
+  test("leaves the development defaults in place without a dev-login pair", () => {
+    const config = loadConfig({
+      APP_ORIGIN: "http://localhost:5173",
+      SESSION_IP_SALT: "mono-talk-dev-salt",
+    });
+    expect(config.appOrigin).toBe("http://localhost:5173");
+    expect(config.sessionIpSalt).toBe("mono-talk-dev-salt");
+    expect(config.devLogin).toBeNull();
   });
 });

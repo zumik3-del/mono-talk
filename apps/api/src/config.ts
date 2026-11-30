@@ -46,6 +46,21 @@ export interface DevLoginAccount {
  * OAuth is registered. Either pair can be omitted; configuring the optional
  * second account allows a real two-party call from two devices, because
  * LiveKit identity is the user id.
+ *
+ * Configuring any pair also requires deployment-strength secrets, regardless
+ * of NODE_ENV: `APP_ORIGIN` must be https and `SESSION_IP_SALT` must meet the
+ * production minimum (see `loadConfig`). The LiveKit production assertion
+ * (`assertProductionLiveKit` in rooms/livekit.ts) remains tied to
+ * `NODE_ENV=production` on purpose: dev login exists to make a fresh
+ * deployment testable before Google OAuth, where a local compose stack
+ * legitimately runs without LiveKit at all (README: "never needs LiveKit"), so
+ * demanding the credentials would defeat the feature. Still unenforced when a
+ * pair is configured without `NODE_ENV=production`: LiveKit must be present,
+ * must not use the public development key/secret, its secret must be at least
+ * 32 characters, a public host needs `wss:`, and the revocation hook may be
+ * the auth no-op. A publicly reachable host that enables the test login must
+ * therefore have LIVEKIT_URL/API_KEY/API_SECRET reviewed by hand; only the
+ * origin and salt checks below are enforced automatically.
  */
 export interface DevLoginConfig {
   /** Configured accounts; the primary pair first, then the optional second. */
@@ -71,7 +86,11 @@ export interface ApiConfig {
   /** Salt for hashing IPs and emails before logging (design §11.4). */
   readonly sessionIpSalt: string;
   readonly google: GoogleConfig;
-  /** Test-only local login; null when unset (production refuses the keys). */
+  /**
+   * Test-only local login; null when unset (production refuses the keys).
+   * Configuring any pair also enforces deployment-strength APP_ORIGIN and
+   * SESSION_IP_SALT (see `loadConfig`).
+   */
   readonly devLogin: DevLoginConfig | null;
   readonly livekit: LiveKitConfig;
 }
@@ -108,6 +127,29 @@ const DEFAULTS = {
 
 function isProduction(env: Environment): boolean {
   return readString(env, CONFIG_KEYS.nodeEnv) === "production";
+}
+
+/**
+ * Reason why deployment-strength secrets are mandatory, or null when the
+ * development defaults are acceptable.
+ *
+ * `NODE_ENV=production` is the normal case. A configured `DEV_LOGIN_*` pair
+ * additionally requires them: the test login turns the process into a password
+ * login that a deployed host exposes to the internet, so a weak
+ * `SESSION_IP_SALT` or an http `APP_ORIGIN` must not slip through merely
+ * because `NODE_ENV` is not production.
+ */
+function deploymentReason(
+  env: Environment,
+  devLoginEnabled: boolean,
+): string | null {
+  if (isProduction(env)) {
+    return `${CONFIG_KEYS.nodeEnv}=production`;
+  }
+  if (devLoginEnabled) {
+    return "a DEV_LOGIN_* pair is configured";
+  }
+  return null;
 }
 
 function readString(env: Environment, key: string): string | null {
@@ -167,7 +209,7 @@ function readLogLevel(env: Environment): LogLevel {
   return match;
 }
 
-function readAppOrigin(env: Environment): string {
+function readAppOrigin(env: Environment, strictReason: string | null): string {
   const raw = readRequired(env, CONFIG_KEYS.appOrigin, DEFAULTS.appOrigin);
   let parsed: URL;
   try {
@@ -185,11 +227,13 @@ function readAppOrigin(env: Environment): string {
     );
   }
   // A browser PWA with __Host-/Secure cookies must be served over TLS; an
-  // http origin in production would silently break the session cookies.
-  if (isProduction(env) && parsed.protocol !== "https:") {
+  // http origin in production would silently break the session cookies. The
+  // dev login is a password login on a publicly reachable host, so it demands
+  // the same https origin even outside production.
+  if (strictReason !== null && parsed.protocol !== "https:") {
     throw new ConfigError(
       CONFIG_KEYS.appOrigin,
-      `must use https when ${CONFIG_KEYS.nodeEnv}=production, got "${raw}"`,
+      `must use https when ${strictReason}, got "${raw}"`,
     );
   }
   // Origins never carry a path, query or trailing slash (design §6.4).
@@ -199,7 +243,10 @@ function readAppOrigin(env: Environment): string {
 /** Minimum SESSION_IP_SALT length in production (design §11.4). */
 export const MIN_SESSION_IP_SALT_LENGTH = 32;
 
-function readSessionIpSalt(env: Environment): string {
+function readSessionIpSalt(
+  env: Environment,
+  strictReason: string | null,
+): string {
   const value = readRequired(
     env,
     CONFIG_KEYS.sessionIpSalt,
@@ -212,12 +259,14 @@ function readSessionIpSalt(env: Environment): string {
         `must not use the development default when ${CONFIG_KEYS.nodeEnv}=production`,
       );
     }
-    if (value.length < MIN_SESSION_IP_SALT_LENGTH) {
-      throw new ConfigError(
-        CONFIG_KEYS.sessionIpSalt,
-        `must be at least ${MIN_SESSION_IP_SALT_LENGTH} characters when ${CONFIG_KEYS.nodeEnv}=production`,
-      );
-    }
+  }
+  // The dev login requires the production minimum as well; the development
+  // default is shorter than the minimum, so it is refused by this check too.
+  if (strictReason !== null && value.length < MIN_SESSION_IP_SALT_LENGTH) {
+    throw new ConfigError(
+      CONFIG_KEYS.sessionIpSalt,
+      `must be at least ${MIN_SESSION_IP_SALT_LENGTH} characters when ${strictReason}`,
+    );
   }
   return value;
 }
@@ -331,6 +380,7 @@ function readAdminEmail(env: Environment): string | null {
 /** Parses and validates configuration from the given environment. */
 export function loadConfig(env: Environment = process.env): ApiConfig {
   const devLogin = readDevLoginConfig(env);
+  const strictReason = deploymentReason(env, devLogin !== null);
   return Object.freeze({
     host: readString(env, CONFIG_KEYS.host) ?? DEFAULTS.host,
     port: readPort(env),
@@ -338,8 +388,8 @@ export function loadConfig(env: Environment = process.env): ApiConfig {
       readString(env, CONFIG_KEYS.databasePath) ?? DEFAULTS.databasePath,
     logLevel: readLogLevel(env),
     adminEmail: readAdminEmail(env),
-    appOrigin: readAppOrigin(env),
-    sessionIpSalt: readSessionIpSalt(env),
+    appOrigin: readAppOrigin(env, strictReason),
+    sessionIpSalt: readSessionIpSalt(env, strictReason),
     google: Object.freeze(readGoogleConfig(env)),
     devLogin:
       devLogin === null

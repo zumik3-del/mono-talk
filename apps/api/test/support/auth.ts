@@ -29,10 +29,16 @@ import { createMigratedDatabase } from "./database";
  * builds the real `jose` verifier (the JWKS fetch is stubbed per test).
  */
 export const T0 = Date.UTC(2026, 10, 30, 10, 0, 0);
-export const APP_ORIGIN = "http://localhost:5173";
+/**
+ * Deployment-strength fixtures: the harness enables the test-only dev login in
+ * many suites, which makes an https origin and a 32+ char salt mandatory
+ * regardless of NODE_ENV. Keeping one set keeps every suite on the same
+ * configuration and exercises the guarded path.
+ */
+export const APP_ORIGIN = "https://localhost:5173";
 export const ADMIN_EMAIL = "admin@example.com";
 export const TEST_IP = "203.0.113.5";
-export const TEST_SALT = "test-salt";
+export const TEST_SALT = "0123456789abcdef0123456789abcdef";
 
 export class TestClock {
   constructor(public current: number = T0) {}
