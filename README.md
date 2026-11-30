@@ -1,0 +1,154 @@
+# Mono Talk
+
+Android-first push-to-talk voice for group motorcycle/monowheel rides:
+a browser PWA, no app install. This repository currently contains a **runnable
+skeleton** - project layout, health endpoint, PWA shell and the deployment
+topology - with no voice features yet.
+
+## What exists / what does not
+
+| Area | Status |
+| --- | --- |
+| Bun workspaces monorepo (`apps/api`, `apps/web`, `packages/shared`) | done |
+| Elysia API with `GET /healthz`, typed env config, SQLite + Drizzle + baseline migration | done |
+| React 19 PWA shell (Tailwind 4, manifest, service worker), ru/en UI strings | done |
+| Docker Compose: api, web/nginx, livekit; healthchecks and memory limits | done |
+| nginx HTTP server + commented `stream`/`ssl_preread` block for TURN on 443 | prepared |
+| Google OAuth, sessions, rooms, LiveKit tokens, client audio | **not implemented** (typed stubs + TODOs) |
+| Image registry publishing for the deploy workflow | **not implemented** |
+
+## Stack
+
+- Bun workspaces, Bun 1.4 (pinned in CI and images).
+- `apps/api`: Bun + [Elysia](https://elysiajs.com) + TypeScript, SQLite through
+  `bun:sqlite` and Drizzle ORM.
+- `apps/web`: React 19 + Vite + TypeScript + Tailwind 4 + `vite-plugin-pwa`.
+- `packages/shared`: wire types and configuration names used by both apps.
+- Runtime: nginx serves the built static files and proxies `/api`; LiveKit runs
+  as an external Docker Compose service (no integration yet).
+
+Everything is sized for a 1 vCPU / 1 GB VPS: no Postgres, Redis, monitoring
+stack or build tooling in runtime images.
+
+## Layout
+
+```
+apps/api/          Elysia API, config, Drizzle schema + migrations, Dockerfile
+apps/web/          React PWA, nginx config, Dockerfile
+packages/shared/   Shared TypeScript types (API responses, config keys)
+deploy/livekit/    livekit-server.yaml used by docker-compose.yml
+.github/workflows/ ci.yml (checks), deploy.yml (manual deploy)
+```
+
+## Requirements
+
+- [Bun](https://bun.sh) 1.3+ (CI and images use 1.4.2).
+- Docker Engine 27+ with the Compose v2 plugin - deployment only.
+
+## Local development
+
+```sh
+bun install
+bun run migrate        # creates ./data/mono-talk.db and applies the baseline
+bun run dev            # API on :3000, web on :5173
+```
+
+- API: <http://127.0.0.1:3000/healthz>
+- Web: <http://127.0.0.1:5173> (Vite proxies `/api/*` to the API and strips the
+  `/api` prefix, mirroring nginx)
+- The API reads its environment from the shell; a local `.env` is optional
+  (`cp .env.example .env` and load it with your shell or `bun --env-file`).
+
+### Commands
+
+| Command | What it does |
+| --- | --- |
+| `bun run dev` | API (`bun --watch`) and Vite dev server together |
+| `bun run typecheck` | `tsc --noEmit` for every workspace (strict, no `any`) |
+| `bun test` | Bun test runner; currently covers `GET /healthz` |
+| `bun run build` | Bundles the API (`apps/api/dist`) and builds the PWA (`apps/web/dist`) |
+| `bun run migrate` | Applies SQL migrations from `apps/api/drizzle` |
+| `bun run --cwd apps/api db:generate` | Generates the next migration after editing `apps/api/src/db/schema.ts` |
+
+## Configuration
+
+Environment variables are read by the API (names exported from
+`packages/shared/src/config.ts`):
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `HOST` | `0.0.0.0` | Bind address |
+| `PORT` | `3000` | API port |
+| `DATABASE_PATH` | `./data/mono-talk.db` | SQLite file (`/data/mono-talk.db` in Compose) |
+| `LOG_LEVEL` | `info` | `debug` \| `info` \| `warn` \| `error` |
+| `LIVEKIT_URL` | - | Server URL used by later token issuance |
+| `LIVEKIT_API_KEY` | - | LiveKit key (must be set together with the secret) |
+| `LIVEKIT_API_SECRET` | - | LiveKit secret |
+
+Compose-level variables live in `.env` (see `.env.example`): `HTTP_PORT`,
+`MONO_TALK_TAG`, `LOG_LEVEL`, `LIVEKIT_URL`, `LIVEKIT_API_KEY`,
+`LIVEKIT_API_SECRET`.
+
+`LIVEKIT_API_KEY=devkey` / `LIVEKIT_API_SECRET=secret` are **development
+defaults**; set real values before exposing the server.
+
+## Docker Compose
+
+```sh
+cp .env.example .env
+docker compose up --build
+```
+
+| Service | Image | Ports | Memory limit |
+| --- | --- | --- | --- |
+| `web` | nginx + static PWA | `${HTTP_PORT:-80}` -> 80 | 64M |
+| `api` | Bun bundle | internal 3000 | 150M |
+| `livekit` | `livekit/livekit-server:v1.13.11` | 7880, 7881, 7882/udp | 350M |
+
+- `web` serves the PWA and proxies `/api/` to `api:3000`.
+- `api` runs migrations on start (`apps/api/docker-entrypoint.sh`) and keeps
+  SQLite in the `api-data` volume.
+- `livekit` reads `deploy/livekit/livekit.yaml`; API keys come from
+  `LIVEKIT_KEYS` (built from `LIVEKIT_API_KEY`/`LIVEKIT_API_SECRET`). It is not
+  wired to the API yet - no token issuance or client connection.
+- All services have healthchecks and restart policies.
+
+## Deployment prerequisites
+
+1. VPS with 1 vCPU / 1 GB, Docker Engine + Compose v2 installed.
+2. The repository checkout on the VPS (e.g. `/opt/mono-talk`), with a `.env`
+   containing real secrets, and `deploy/livekit/livekit.yaml` present.
+3. DNS for the app domain, ports 80 open; 443 (TLS + TURN) and 7881/7882 are
+   needed before voice works - see the commented nginx `stream` block.
+4. **Image publishing is not implemented yet.** `deploy.yml` runs
+   `docker compose pull`, which needs `mono-talk-api`/`mono-talk-web` in a
+   registry; until then build on the VPS with `docker compose up -d --build`.
+
+GitHub Actions secrets for the deploy workflow (manual `workflow_dispatch`):
+
+| Secret | Meaning |
+| --- | --- |
+| `DEPLOY_HOST` | VPS hostname or IP |
+| `DEPLOY_USER` | SSH user with Docker access |
+| `DEPLOY_SSH_KEY` | Private key for that user |
+| `DEPLOY_PATH` | Directory containing `docker-compose.yml` |
+
+`workflow_dispatch` input `image_tag` selects the `MONO_TALK_TAG` to deploy.
+
+## Notes
+
+- UI strings live only in `apps/web/src/i18n/messages/{ru,en}.ts`; `en.ts`
+  defines the key union, so a missing translation is a type error. There is no
+  i18n library.
+- PWA installation requires HTTPS (or localhost); the service worker is
+  generated by `vite-plugin-pwa` at build time and is never cached by nginx.
+- TODO markers in the code mark the next features: Google OAuth and sessions,
+  room CRUD, LiveKit token issuance, the push-to-talk control, and enabling
+  TURN on 443.
+
+## Roadmap
+
+1. Google OAuth + sessions and the `participants`/`rooms` schema.
+2. LiveKit token issuance and room callbacks; wire the client.
+3. Push-to-talk audio pipeline (Opus 16-24 kbps, DTX) and active-speaker UI.
+4. TURN on 443 through the nginx `stream` block, TLS and real TURN credentials.
