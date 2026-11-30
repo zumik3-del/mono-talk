@@ -36,6 +36,13 @@ services:
       # to start if either is set while NODE_ENV=production. See .env.example.
       DEV_LOGIN_EMAIL: ${DEV_LOGIN_EMAIL:-}
       DEV_LOGIN_PASSWORD: ${DEV_LOGIN_PASSWORD:-}
+      # Optional second account for the same test login, so two devices can be
+      # signed in at once and hold a real call (the LiveKit identity is the
+      # user id). Optional as its own pair: an unset or empty value leaves it
+      # off, and the API refuses to start if either is set while
+      # NODE_ENV=production. See .env.example.
+      DEV_LOGIN_SECOND_EMAIL: ${DEV_LOGIN_SECOND_EMAIL:-}
+      DEV_LOGIN_SECOND_PASSWORD: ${DEV_LOGIN_SECOND_PASSWORD:-}
       # Server-to-LiveKit URL (room create, participant removal). The internal
       # ws:// name is correct in production too; the browser is handed
       # wss://<APP_ORIGIN>/rtc by the join response (design §2, §9).
