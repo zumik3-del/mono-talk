@@ -130,6 +130,8 @@ export class CallSession {
 
   private micTrack: LocalAudioTrack | null = null;
   private rawStream: MediaStream | null = null;
+  /** Latest teardown; a Retry must never publish over a pending unpublish. */
+  private micTeardown: Promise<void> | null = null;
   private refreshTimer: ReturnType<typeof setTimeout> | null = null;
   /** Fresh JWT kept for the next reconnect (design §8.7). */
   private token: string | null = null;
@@ -241,7 +243,7 @@ export class CallSession {
     this.leaving = true;
     this.reconnectAttempt = 0;
     this.clearRefreshTimer();
-    this.teardownMic();
+    await this.teardownMic();
     await this.controller.stop();
     try {
       await this.room.disconnect();
@@ -260,7 +262,7 @@ export class CallSession {
   async dispose(): Promise<void> {
     this.leaving = true;
     this.clearRefreshTimer();
-    this.teardownMic();
+    await this.teardownMic();
     await this.controller.stop();
     try {
       await this.room.dispose();
@@ -323,7 +325,7 @@ export class CallSession {
     this.clearRefreshTimer();
 
     if (reason === DisconnectReason.DUPLICATE_IDENTITY) {
-      this.teardownMic();
+      await this.teardownMic();
       await this.controller.stop();
       this.setPhase("duplicate");
       return;
@@ -332,7 +334,7 @@ export class CallSession {
       reason === DisconnectReason.PARTICIPANT_REMOVED ||
       reason === DisconnectReason.ROOM_DELETED
     ) {
-      this.teardownMic();
+      await this.teardownMic();
       await this.controller.stop();
       this.setPhase("removed");
       return;
@@ -396,7 +398,7 @@ export class CallSession {
   }
 
   private async publishMutedMic(): Promise<void> {
-    this.teardownMic();
+    await this.teardownMic();
     let stream: MediaStream;
     try {
       stream = await navigator.mediaDevices.getUserMedia({
@@ -443,28 +445,63 @@ export class CallSession {
       await this.room.localParticipant.publishTrack(track, PUBLISH_OPTIONS);
       this.controller.attachTrack(track);
     } catch (error) {
-      this.teardownMic();
+      await this.teardownMic();
       throw error;
     }
   }
 
-  private teardownMic(): void {
+  private teardownMic(): Promise<void> {
     const track = this.micTrack;
+    const raw = this.rawStream;
     this.micTrack = null;
+    this.rawStream = null;
+
     if (track !== null) {
       track.off(TrackEvent.Muted, this.onTrackMuted);
       track.off(TrackEvent.Unmuted, this.onTrackUnmuted);
-      track.stop();
     }
-    const raw = this.rawStream;
-    this.rawStream = null;
     if (raw !== null) {
       for (const mediaTrack of raw.getTracks()) {
         mediaTrack.removeEventListener("ended", this.onTrackEnded);
-        mediaTrack.stop();
       }
     }
     this.controller.detachTrack();
+
+    // The SDK only mutes an ended user-provided track (livekit-client 2.25), so
+    // stopping it would leave the publication behind and a Retry would add a
+    // second source=microphone publication for the rest of the call
+    // (design §9.1). Unpublish explicitly, and serialize teardowns so a new
+    // publish never races a pending unpublish. Never rejects: teardown runs on
+    // error and unmount paths.
+    const previous = this.micTeardown;
+    const teardown = (async (): Promise<void> => {
+      if (previous !== null) {
+        await previous;
+      }
+      if (track !== null) {
+        await this.unpublishMic(track);
+      }
+      if (raw !== null) {
+        for (const mediaTrack of raw.getTracks()) {
+          mediaTrack.stop();
+        }
+      }
+    })();
+    this.micTeardown = teardown.then(
+      () => undefined,
+      () => undefined,
+    );
+    return this.micTeardown;
+  }
+
+  private async unpublishMic(track: LocalAudioTrack): Promise<void> {
+    try {
+      await this.room.localParticipant.unpublishTrack(track);
+    } catch {
+      // The socket may already be gone; the local track is released below.
+    } finally {
+      track.stop();
+    }
   }
 
   private readonly onTrackMuted = (): void => {
