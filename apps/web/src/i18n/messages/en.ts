@@ -100,7 +100,6 @@ export const enMessages = {
   callYou: "you",
   micOn: "Microphone on",
   micOff: "Microphone off",
-  callNoParticipants: "Nobody else is here yet.",
   callScreenOffWarning:
     "Screen-off operation is best effort. If the phone suspends the microphone, transmission stops - keep the screen on if you can.",
   callWakeLockNote:

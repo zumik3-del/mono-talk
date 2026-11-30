@@ -130,15 +130,14 @@ export function ProfileDialog({
             pictureUrl={me.user.pictureUrl}
             size="large"
           />
-          <div className="min-w-0">
+          <div className="min-w-0 flex-1">
             <p className="truncate text-sm font-semibold">{me.user.name}</p>
             <p className="truncate text-xs text-slate-400">{me.user.email}</p>
           </div>
+          <span className="ml-auto shrink-0 rounded-full border border-slate-700 px-2 py-0.5 text-[10px] uppercase tracking-wide text-slate-400">
+            {me.user.isAdmin ? t("profileRoleAdmin") : t("profileRoleRider")}
+          </span>
         </div>
-
-        <span className="mt-3 inline-block rounded-full border border-slate-700 px-2 py-0.5 text-[10px] uppercase tracking-wide text-slate-400">
-          {me.user.isAdmin ? t("profileRoleAdmin") : t("profileRoleRider")}
-        </span>
 
         <div className="mt-4 flex items-center justify-between gap-3">
           <span className="text-xs text-slate-500">{t("languageLabel")}</span>

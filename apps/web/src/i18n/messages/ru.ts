@@ -97,7 +97,6 @@ export const ruMessages: Messages = {
   callYou: "вы",
   micOn: "Микрофон включён",
   micOff: "Микрофон выключен",
-  callNoParticipants: "Больше пока никого нет.",
   callScreenOffWarning:
     "Работа с выключенным экраном — по возможности. Если телефон приостановит микрофон, передача прекратится: по возможности держите экран включённым.",
   callWakeLockNote:
