@@ -170,10 +170,10 @@ describe("login edge cases", () => {
     }
   });
 
-  // Design §6.3: the email-change row also requires RemoveParticipant. The
-  // sessions die, but the live call is only ejected by the revocation hook,
-  // which the callback never calls (reported as a finding; invert when fixed).
-  test.failing(
+  // Design §6.3: the email-change row also requires RemoveParticipant. Sessions
+  // die in completeLogin and the callback now calls the revocation hook for the
+  // known user id, so an open room ejects the rider immediately.
+  test(
     "a changed non-allowlisted email ejects open rooms through the revocation hook",
     async () => {
       const h = createHarness();
@@ -189,6 +189,7 @@ describe("login edge cases", () => {
 
         expect(h.revocation.targets).toHaveLength(1);
         expect(h.revocation.targets[0]?.userId).toBe(user?.id);
+        expect(h.revocation.targets[0]?.email).toBe("changed@example.com");
       } finally {
         h.cleanup();
       }

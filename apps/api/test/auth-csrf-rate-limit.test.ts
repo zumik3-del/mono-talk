@@ -351,10 +351,11 @@ describe("rate limiting per scope", () => {
   });
 
   // nginx uses $proxy_add_x_forwarded_for, which appends the real peer to a
-  // client-supplied header ("forged, real"). clientIp() keys on the leftmost
-  // entry, so rotating the forged prefix yields a fresh bucket per request and
-  // the IP limits are bypassable. Reported as a finding; invert when fixed.
-  test.failing(
+  // client-supplied header ("forged, real"). clientIp() now trusts the
+  // nginx-set X-Real-IP (and falls back to the rightmost proxy-appended hop),
+  // so rotating a forged prefix can no longer pick a fresh bucket.
+  // The outer nginx limit_req zone (design §11.3) is tracked by deploy task #2784.
+  test(
     "keys IP limits on the trusted proxy hop, not a forged X-Forwarded-For prefix",
     async () => {
       const h = createHarness();

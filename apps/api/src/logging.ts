@@ -26,6 +26,7 @@ const LEVEL_WEIGHT: Readonly<Record<LogLevel, number>> = {
 /** Keys whose values must never reach a log sink (design §11.4). */
 const REDACTED_KEYS = new Set([
   "cookie",
+  "set-cookie",
   "setcookie",
   "authorization",
   "token",
@@ -36,6 +37,17 @@ const REDACTED_KEYS = new Set([
   "secret",
   "clientsecret",
 ]);
+
+/** Suffix rules from design §11.4 (`*.token`), matched case-insensitively. */
+const REDACTED_KEY_SUFFIXES = ["token"] as const;
+
+function isRedactedKey(key: string): boolean {
+  const normalized = key.toLowerCase();
+  return (
+    REDACTED_KEYS.has(normalized) ||
+    REDACTED_KEY_SUFFIXES.some((suffix) => normalized.endsWith(suffix))
+  );
+}
 
 /** Returned when a secret appears at an unexpected nesting depth. */
 export const REDACTED = "[REDACTED]";
@@ -53,7 +65,7 @@ function redactValue(value: unknown, depth = 0): unknown {
   if (value !== null && typeof value === "object") {
     const result: Record<string, unknown> = {};
     for (const [key, child] of Object.entries(value)) {
-      result[key] = REDACTED_KEYS.has(key.toLowerCase())
+      result[key] = isRedactedKey(key)
         ? REDACTED
         : redactValue(child, depth + 1);
     }

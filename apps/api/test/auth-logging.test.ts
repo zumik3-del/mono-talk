@@ -165,10 +165,9 @@ describe("end-to-end log redaction", () => {
     expect(lines.join("\n")).not.toContain("Bearer nested");
   });
 
-  // The logger redacts "cookie" but not the wire header name "set-cookie", so a
-  // headers bag logged as-is would leak the session cookie. No current call
-  // site logs headers; reported as a low-severity hardening gap.
-  test.failing("redacts the set-cookie header name as well as cookie", () => {
+  // The wire header name "set-cookie" is redacted just like "cookie", so a
+  // headers bag logged as-is cannot leak the session cookie.
+  test("redacts the set-cookie header name as well as cookie", () => {
     const { lines, logger } = captureLogs();
     logger.info("headers", {
       "set-cookie": "__Host-mt_session=secret-value",
@@ -177,17 +176,20 @@ describe("end-to-end log redaction", () => {
     expect(lines[0]).toContain(REDACTED);
   });
 
-  // Design §11.4 says "*.token": token-suffixed keys must be redacted in any
-  // casing. The current exact-name set misses camelCase and snake_case forms;
-  // no current call site uses them. Reported as a low-severity hardening gap.
-  test.failing("redacts token-suffixed keys in camelCase and snake_case", () => {
+  // Design §11.4 says "*.token": token-suffixed keys are redacted in any
+  // casing, covering camelCase (sessionToken) and snake_case (session_token).
+  test("redacts token-suffixed keys in camelCase and snake_case", () => {
     const { lines, logger } = captureLogs();
     logger.info("tokens", {
       sessionToken: "camel-secret",
       session_token: "snake-secret",
+      csrf_token: "third-secret",
+      token: "plain-secret",
     });
     expect(lines.join("\n")).not.toContain("camel-secret");
     expect(lines.join("\n")).not.toContain("snake-secret");
+    expect(lines.join("\n")).not.toContain("third-secret");
+    expect(lines.join("\n")).not.toContain("plain-secret");
   });
 
   test("session rows are the only place a token hash lives, never a raw token", async () => {

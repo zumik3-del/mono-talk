@@ -91,17 +91,26 @@ const MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
 type HeaderBag = Record<string, string | number>;
 
+/**
+ * Resolve the peer address used for IP rate limits (design §11.2).
+ *
+ * nginx sets `X-Real-IP` from the socket peer and appends the real peer to
+ * `X-Forwarded-For` (`$proxy_add_x_forwarded_for`), so a client can only
+ * prepend forged hops to XFF. The leftmost entry is attacker-controlled; trust
+ * the nginx-set header and, as a fallback, the rightmost (proxy-appended) hop.
+ */
 function clientIp(request: Request): string {
-  const forwarded = request.headers.get("x-forwarded-for");
-  if (forwarded !== null) {
-    const first = forwarded.split(",")[0]?.trim();
-    if (first !== undefined && first.length > 0) {
-      return first;
-    }
-  }
   const real = request.headers.get("x-real-ip");
   if (real !== null && real.trim().length > 0) {
     return real.trim();
+  }
+  const forwarded = request.headers.get("x-forwarded-for");
+  if (forwarded !== null) {
+    const hops = forwarded.split(",");
+    const last = hops[hops.length - 1]?.trim();
+    if (last !== undefined && last.length > 0) {
+      return last;
+    }
   }
   return "unknown";
 }
@@ -437,6 +446,22 @@ export function authRoutes(deps: AuthRoutesDependencies) {
               now,
             });
             logger.info("auth.denied", { emailHash, reason: "not_allowed" });
+            if (outcome.revokedUserId !== undefined) {
+              // RemoveParticipant backstop for a changed non-allowlisted email
+              // (design §6.3); the sessions were already deleted by completeLogin.
+              try {
+                await revocation.revoke({
+                  userId: outcome.revokedUserId,
+                  email: outcome.email,
+                });
+              } catch (error) {
+                logger.warn("auth.revocation_failed", {
+                  userId: outcome.revokedUserId,
+                  error:
+                    error instanceof Error ? error.message : String(error),
+                });
+              }
+            }
             return fail("not_allowed");
           }
 

@@ -11,7 +11,16 @@ import type { UserRow } from "./sessions";
 export type LoginOutcome =
   | { readonly kind: "ok"; readonly user: UserRow }
   | { readonly kind: "email_unverified" }
-  | { readonly kind: "not_allowed"; readonly email: string }
+  | {
+      readonly kind: "not_allowed";
+      readonly email: string;
+      /**
+       * Present when a known account changed to a non-allowlisted address.
+       * Its sessions are already deleted; the caller must also eject it from
+       * open rooms via the revocation hook (design §6.3).
+       */
+      readonly revokedUserId?: string;
+    }
   | { readonly kind: "email_conflict"; readonly email: string };
 
 /**
@@ -81,8 +90,13 @@ export function completeLogin(
         if (!allowed) {
           // "Change the Google email to become someone else" closes here: the
           // new address is not allowlisted, so the account loses every session.
+          // The caller also ejects it from open rooms via the revocation hook.
           tx.delete(sessions).where(eq(sessions.userId, bySub.id)).run();
-          return { kind: "not_allowed", email };
+          return {
+            kind: "not_allowed",
+            email,
+            revokedUserId: bySub.id,
+          };
         }
       } else {
         if (!isAllowlistedInTx()) {
