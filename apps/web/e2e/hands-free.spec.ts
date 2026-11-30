@@ -19,6 +19,15 @@ declare global {
 
 let joinMode: JoinMode = "ok";
 
+/**
+ * Outbound audio at 24 kbps is ~2100 bytes per 700 ms window. Anything at or
+ * below PLATEAU_BYTES is a plateau (the muted track is disabled, so it sends no
+ * media); at least OPEN_MIN_BYTES must flow when a tone is being transmitted.
+ */
+const PLATEAU_BYTES = 200;
+const OPEN_MIN_BYTES = 1_000;
+const SAMPLE_WINDOW_MS = 700;
+
 test.describe.configure({ mode: "serial" });
 
 test.beforeEach(async ({ page }) => {
@@ -88,33 +97,71 @@ test("join, speech opens transmission, silence closes it and mute latches", asyn
 }) => {
   await joinRoom(page);
   const indicator = page.getByTestId("transmit-indicator");
+  const muteButton = page.getByTestId("mute-button");
 
-  // The fixture starts with a 3 s tone and the gate needs 40 ms of it.
-  await expect(indicator).toHaveAttribute("data-state", /Open|Hangover/, {
+  // Wait for the tone onset itself (not Hangover) so the sample window is
+  // entirely inside the tone; `Open` is entered on the first 40 ms of speech.
+  await expect(indicator).toHaveAttribute("data-state", "Open", {
     timeout: 15_000,
   });
 
   const before = await outboundBytes(page);
-  await page.waitForTimeout(700);
+  await page.waitForTimeout(SAMPLE_WINDOW_MS);
   const after = await outboundBytes(page);
-  expect(after).toBeGreaterThan(before);
+  expect(
+    after - before,
+    `outbound audio grew only ${after - before} bytes in ${SAMPLE_WINDOW_MS} ms while the gate was Open; the published track is not actually unmuted (or no audio is flowing)`,
+  ).toBeGreaterThan(OPEN_MIN_BYTES);
 
   // 3 s of silence plus the 250 ms close confirmation and the 400 ms hangover.
   await expect(indicator).toHaveAttribute("data-state", "Armed", {
     timeout: 15_000,
   });
 
-  // Manual mute is a latch: it stays set through the next tone burst.
-  await page.getByTestId("mute-button").click();
+  // Design §12.2: once the silence window has closed the gate, the wire must
+  // plateau, not merely the UI label. DTX also suppresses an unmuted track
+  // during true silence, so this window alone cannot prove a track-level mute;
+  // the mid-tone check below is the strong one.
+  const closedBefore = await outboundBytes(page);
+  const closedStateBefore = await indicator.getAttribute("data-state");
+  await page.waitForTimeout(300);
+  const closedAfter = await outboundBytes(page);
+  const closedStateAfter = await indicator.getAttribute("data-state");
+  // A new tone legitimately reopens the gate; only a window that stays Armed
+  // is evidence about mute behaviour.
+  if (closedStateBefore === "Armed" && closedStateAfter === "Armed") {
+    expect(
+      closedAfter - closedBefore,
+      `outbound audio grew ${closedAfter - closedBefore} bytes in 300 ms after the gate closed while the indicator stayed Armed; the published track is not actually muted`,
+    ).toBeLessThanOrEqual(PLATEAU_BYTES);
+  }
+
+  // Wait for a fresh tone, then mute while it is definitely playing: this is
+  // the window where a track-level mute bug becomes measurable.
+  await expect(indicator).toHaveAttribute("data-state", "Open", {
+    timeout: 15_000,
+  });
+  await muteButton.click();
   await expect(indicator).toHaveAttribute("data-state", "ManualMuted");
-  await expect(page.getByTestId("mute-button")).toHaveAttribute(
-    "aria-pressed",
-    "true",
-  );
-  await page.waitForTimeout(3_500);
+  await expect(muteButton).toHaveAttribute("aria-pressed", "true");
+
+  // The mute control is synchronous in the machine, but the WebRTC sender can
+  // still flush ~200 ms of already-encoded audio. Let that drain first; a hot
+  // mic keeps growing for the whole sample window, not just this settle.
+  await page.waitForTimeout(400);
+  const mutedBefore = await outboundBytes(page);
+  await page.waitForTimeout(SAMPLE_WINDOW_MS);
+  const mutedAfter = await outboundBytes(page);
+  expect(
+    mutedAfter - mutedBefore,
+    `outbound audio grew ${mutedAfter - mutedBefore} bytes in ${SAMPLE_WINDOW_MS} ms of a loud tone while manually muted; the latch did not reach the track`,
+  ).toBeLessThanOrEqual(PLATEAU_BYTES);
+
+  // The latch must survive the rest of this tone and the next one.
+  await page.waitForTimeout(6_000);
   await expect(indicator).toHaveAttribute("data-state", "ManualMuted");
 
-  await page.getByTestId("mute-button").click();
+  await muteButton.click();
   await expect(indicator).toHaveAttribute("data-state", "Armed");
   await expect(indicator).toHaveAttribute("data-state", /Open|Hangover/, {
     timeout: 15_000,
@@ -144,12 +191,14 @@ test("a reconnect restores the call without transmitting during the gap", async 
   await expect(page.getByTestId("reconnect-banner")).toBeVisible({
     timeout: 20_000,
   });
-  // While suspended the gate is closed; the machine never opens the mic.
-  await expect(indicator).not.toHaveAttribute("data-state", "Open");
+  // While suspended the gate is frozen: the machine state itself must be
+  // Suspended, not merely "not Open".
+  await expect(indicator).toHaveAttribute("data-state", "Suspended");
 
   await startLiveKit();
   await expect(page.getByTestId("reconnect-banner")).toBeHidden({
     timeout: 60_000,
   });
-  await expect(indicator).not.toHaveAttribute("data-state", "Error");
+  // Recovery must not land in Error (or stay suspended).
+  await expect(indicator).not.toHaveAttribute("data-state", /Error|Suspended/);
 });
