@@ -3,6 +3,7 @@ import { installApiRoutes, joinUrls, type JoinMode } from "./api-routes";
 import {
   E2E_RTC_PROXY_PORT,
   E2E_ROOM_ID,
+  E2E_ROOM_NAME,
   startLiveKit,
   stopLiveKit,
 } from "./fixtures";
@@ -81,12 +82,22 @@ async function openRooms(page: Page): Promise<void> {
 
 async function joinRoom(page: Page): Promise<void> {
   await openRooms(page);
+  // The card tap is the join gesture (#2825): there is no prejoin step and no
+  // join button any more.
   await page.getByTestId(`room-${E2E_ROOM_ID}`).click();
-  await expect(page.getByTestId("join-button")).toBeVisible();
-  await page.getByTestId("join-button").click();
+  await expect(page.getByTestId("join-button")).toHaveCount(0);
+  // The header name comes from the join response, so this waits for the join.
+  await expect(
+    page.getByRole("heading", { name: E2E_ROOM_NAME, level: 2 }),
+  ).toBeVisible({ timeout: 20_000 });
+  // `Listening`/`Talking` is only reached once the muted track is published.
   await expect(page.getByTestId("transmit-indicator")).toBeVisible({
     timeout: 20_000,
   });
+  await expect(page.getByTestId("transmit-indicator")).toHaveText(
+    /Listening|Talking/,
+    { timeout: 20_000 },
+  );
 }
 
 async function outboundBytes(page: Page): Promise<number> {
@@ -174,11 +185,29 @@ test("join, speech opens transmission, silence closes it and mute latches", asyn
   });
 });
 
+test("tapping the room card joins directly, with the room name from the join response", async ({
+  page,
+}) => {
+  await openRooms(page);
+  // The list card carries the right-aligned active/max occupancy.
+  await expect(page.getByTestId(`room-${E2E_ROOM_ID}`)).toContainText("0/15");
+
+  await page.getByTestId(`room-${E2E_ROOM_ID}`).click();
+
+  // No intermediate prejoin screen: the in-call UI is the first thing shown.
+  await expect(page.getByTestId("join-button")).toHaveCount(0);
+  await expect(
+    page.getByRole("heading", { name: E2E_ROOM_NAME, level: 2 }),
+  ).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByTestId("transmit-indicator")).toBeVisible();
+  await expect(page.getByTestId("leave-button")).toBeVisible();
+});
+
 test("a full room shows the localised capacity error", async ({ page }) => {
   joinMode = "full";
   await openRooms(page);
   await page.getByTestId(`room-${E2E_ROOM_ID}`).click();
-  await page.getByTestId("join-button").click();
+  await expect(page.getByTestId("join-button")).toHaveCount(0);
   await expect(page.getByText("The room is full.")).toBeVisible({
     timeout: 10_000,
   });

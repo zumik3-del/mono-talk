@@ -429,3 +429,18 @@ test("leave releases the published track, the worklet and the AudioContext", asy
   expect(harness.session.getSnapshot().phase).toBe("left");
   expect(rejections).toHaveLength(0);
 });
+
+test("the snapshot carries the room name from the join response", async () => {
+  const harness = createHarness();
+  // No prejoin fetch any more: the name is only known once join returns.
+  expect(harness.session.getSnapshot().roomName).toBeNull();
+
+  await harness.session.join();
+
+  expect(harness.session.getSnapshot().phase).toBe("connected");
+  expect(harness.session.getSnapshot().roomName).toBe("Ride");
+
+  await harness.session.dispose();
+  await settled();
+  expect(rejections).toHaveLength(0);
+});

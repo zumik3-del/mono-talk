@@ -5,9 +5,10 @@ import { createRoot, type Root } from "react-dom/client";
 import type { MeResponse, RoomSummary } from "@mono-talk/shared";
 
 /**
- * The room list after #2821: the whole card is the only entry point, and the
- * "Open" chip plus the online/member caption are gone. The pre-fix revision
- * rendered both inside the card, so these tests fail against it.
+ * The room list after #2821/#2825: the whole card is the only entry point, the
+ * "Open" chip and the online/member caption are gone, and the card carries the
+ * right-aligned active/max occupancy instead. The pre-fix revision rendered the
+ * chip and caption and no count, so these tests fail against it.
  */
 
 /** Mutable per-test answer for the mocked `/rooms` client module. */
@@ -63,7 +64,7 @@ function room(overrides: Partial<RoomSummary> = {}): RoomSummary {
     id: "room-1",
     name: "Sunday ride",
     ownerUserId: "user-1",
-    // Non-zero counts: the pre-fix card rendered both as a caption.
+    // activeCount differs from memberCount: the card must show 1/15, not 3/15.
     memberCount: 3,
     activeCount: 1,
     isMember: true,
@@ -123,6 +124,14 @@ function card(roomId: string): HTMLButtonElement | null {
   );
 }
 
+/** The right-aligned occupancy span inside a room card. */
+function activeCount(roomId: string): string | null {
+  return (
+    card(roomId)?.querySelector(`[data-testid="room-${roomId}-active"]`)
+      ?.textContent ?? null
+  );
+}
+
 async function click(target: Element): Promise<void> {
   await act(async () => {
     target.dispatchEvent(
@@ -155,11 +164,17 @@ describe("RoomsScreen card entry", () => {
     expect(navigations).toEqual(["/rooms/room-1"]);
   });
 
-  test("the card renders the room name only, without an Open chip or counts", async () => {
+  test("the card shows the room name and the right-aligned active/max", async () => {
     await render();
 
     const entry = card("room-1");
-    expect(entry?.textContent).toBe("Sunday ride");
+    expect(entry?.textContent).toBe("Sunday ride1/15");
+    // The name stays in its own truncating span; the count is a separate,
+    // right-aligned span fed by RoomSummary.activeCount.
+    const name = entry?.querySelectorAll("span")[0];
+    expect(name?.textContent).toBe("Sunday ride");
+    expect(activeCount("room-1")).toBe("1/15");
+    // No "Open" chip and no member/online caption any more.
     expect(entry?.textContent).not.toContain("Open");
     expect(entry?.textContent).not.toContain("online");
     expect(entry?.textContent).not.toContain("rider");
@@ -167,12 +182,27 @@ describe("RoomsScreen card entry", () => {
     expect(entry?.querySelectorAll("button, a")).toHaveLength(0);
   });
 
+  test("a zero active count renders 0, not the '-' fallback", async () => {
+    state.rooms = [room({ activeCount: 0 })];
+    await render();
+
+    expect(activeCount("room-1")).toBe("0/15");
+  });
+
+  test("a null active count falls back to '-/max'", async () => {
+    state.rooms = [room({ activeCount: null })];
+    await render();
+
+    expect(activeCount("room-1")).toBe("-/15");
+    expect(card("room-1")?.textContent).toBe("Sunday ride-/15");
+  });
+
   test("the Russian card carries neither Открыть nor the online caption", async () => {
     globalThis.localStorage.setItem("mono-talk.locale", "ru");
     await render();
 
     const entry = card("room-1");
-    expect(entry?.textContent).toBe("Sunday ride");
+    expect(entry?.textContent).toBe("Sunday ride1/15");
     expect(entry?.textContent).not.toContain("Открыть");
     expect(entry?.textContent).not.toContain("в эфире");
     expect(entry?.textContent).not.toContain("участник");
@@ -182,7 +212,7 @@ describe("RoomsScreen card entry", () => {
 
   test("a card for each room navigates to its own id", async () => {
     state.rooms = [
-      room({ id: "room-a", name: "Alpha" }),
+      room({ id: "room-a", name: "Alpha", activeCount: 2 }),
       room({ id: "room-b", name: "Bravo", activeCount: null }),
     ];
     await render();
@@ -190,8 +220,8 @@ describe("RoomsScreen card entry", () => {
     await click(card("room-b") as HTMLButtonElement);
 
     expect(navigations).toEqual(["/rooms/room-b"]);
-    expect(card("room-a")?.textContent).toBe("Alpha");
-    expect(card("room-b")?.textContent).toBe("Bravo");
+    expect(card("room-a")?.textContent).toBe("Alpha2/15");
+    expect(card("room-b")?.textContent).toBe("Bravo-/15");
   });
 
   test("the profile trigger still sits in the header of the list", async () => {
