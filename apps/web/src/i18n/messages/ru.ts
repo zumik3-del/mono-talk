@@ -3,7 +3,6 @@ import type { Messages } from "./en";
 /** Russian message dictionary; keys mirror en.ts exactly. */
 export const ruMessages: Messages = {
   appName: "Mono Talk",
-  tagline: "Голос без рук для групповых покатушек",
   languageLabel: "Язык",
   switchTo: "Переключить язык на {language}",
   healthTitle: "Статус API",
@@ -15,12 +14,14 @@ export const ruMessages: Messages = {
   healthUptime: "Время работы",
   uptimeSeconds: "{seconds} с",
   uptimeWithMinutes: "{minutes} мин {seconds} с",
-  footerNote: "Голос без рук для групповых покатушек.",
 
-  signedInAs: "Вы вошли как {email}",
   logout: "Выйти",
   navAdmin: "Админ",
   navHome: "Комнаты",
+  profileTitle: "Профиль",
+  profileRoleAdmin: "Администратор",
+  profileRoleRider: "Участник",
+  profileClose: "Закрыть",
   loadingSession: "Проверяем сессию...",
   sessionError: "Не удалось проверить сессию.",
   retry: "Повторить",
@@ -70,21 +71,16 @@ export const ruMessages: Messages = {
   adminEmptyUsers: "Пока никто не входил.",
 
   roomsTitle: "Комнаты",
-  roomsSubtitle: "Зайдите в открытую комнату или создайте новую.",
   roomsEmpty: "Открытых комнат пока нет. Создайте первую.",
   roomsLoadError: "Не удалось загрузить комнаты.",
-  roomsOnline: "{active} из {capacity} в эфире",
   roomCreateTitle: "Создать комнату",
   roomCreateLabel: "Название комнаты",
   roomCreatePlaceholder: "Воскресная покатушка",
   roomCreateButton: "Создать комнату",
   roomCreateError: "Не удалось создать комнату.",
-  roomJoin: "Открыть",
 
   roomPrejoinBack: "К комнатам",
   roomPrejoinTitle: "Готовы войти?",
-  roomPrejoinSubtitle:
-    "Микрофон закрыт, пока вы не заговорите. Держать ничего не нужно.",
   roomPrejoinJoin: "Войти в комнату",
   roomPrejoinRoster: "Участники",
   roomPrejoinEmptyRoster: "Здесь пока никого нет.",
@@ -106,6 +102,8 @@ export const ruMessages: Messages = {
   callLeave: "Выйти",
   callParticipants: "Участники",
   callYou: "вы",
+  micOn: "Микрофон включён",
+  micOff: "Микрофон выключен",
   callNoParticipants: "Больше пока никого нет.",
   callScreenOffWarning:
     "Работа с выключенным экраном — по возможности. Если телефон приостановит микрофон, передача прекратится: по возможности держите экран включённым.",

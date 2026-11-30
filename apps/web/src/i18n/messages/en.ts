@@ -6,7 +6,6 @@
  */
 export const enMessages = {
   appName: "Mono Talk",
-  tagline: "Hands-free voice for group rides",
   languageLabel: "Language",
   switchTo: "Switch language to {language}",
   healthTitle: "API status",
@@ -18,12 +17,14 @@ export const enMessages = {
   healthUptime: "Uptime",
   uptimeSeconds: "{seconds} s",
   uptimeWithMinutes: "{minutes} min {seconds} s",
-  footerNote: "Hands-free voice for group rides.",
 
-  signedInAs: "Signed in as {email}",
   logout: "Log out",
   navAdmin: "Admin",
   navHome: "Rooms",
+  profileTitle: "Profile",
+  profileRoleAdmin: "Admin",
+  profileRoleRider: "Rider",
+  profileClose: "Close",
   loadingSession: "Checking your session...",
   sessionError: "Could not check the session.",
   retry: "Retry",
@@ -73,21 +74,16 @@ export const enMessages = {
   adminEmptyUsers: "Nobody has signed in yet.",
 
   roomsTitle: "Rooms",
-  roomsSubtitle: "Join an open room or start a new one.",
   roomsEmpty: "No open rooms yet. Create the first one.",
   roomsLoadError: "Could not load the rooms.",
-  roomsOnline: "{active} of {capacity} online",
   roomCreateTitle: "Create a room",
   roomCreateLabel: "Room name",
   roomCreatePlaceholder: "Sunday ride",
   roomCreateButton: "Create room",
   roomCreateError: "Could not create the room.",
-  roomJoin: "Open",
 
   roomPrejoinBack: "Back to rooms",
   roomPrejoinTitle: "Ready to join?",
-  roomPrejoinSubtitle:
-    "Your microphone stays muted until you speak. Nothing to hold.",
   roomPrejoinJoin: "Join room",
   roomPrejoinRoster: "Riders",
   roomPrejoinEmptyRoster: "Nobody is here yet.",
@@ -109,6 +105,8 @@ export const enMessages = {
   callLeave: "Leave",
   callParticipants: "Riders",
   callYou: "you",
+  micOn: "Microphone on",
+  micOff: "Microphone off",
   callNoParticipants: "Nobody else is here yet.",
   callScreenOffWarning:
     "Screen-off operation is best effort. If the phone suspends the microphone, transmission stops - keep the screen on if you can.",

@@ -43,6 +43,8 @@ export interface ParticipantView {
   readonly pictureUrl: string | null;
   readonly isSpeaking: boolean;
   readonly isLocal: boolean;
+  /** Published microphone state the riders list renders as a mic icon. */
+  readonly microphoneEnabled: boolean;
 }
 
 export interface CallSnapshot {
@@ -601,6 +603,7 @@ export class CallSession {
         pictureUrl: this.me.user.pictureUrl,
         isSpeaking: speakers.has(local.identity),
         isLocal: true,
+        microphoneEnabled: this.controller.getSnapshot().isTransmitting,
       },
     ];
     for (const participant of this.room.remoteParticipants.values()) {
@@ -622,6 +625,7 @@ export class CallSession {
       pictureUrl: parsePicture(participant.metadata),
       isSpeaking: speakers.has(participant.identity),
       isLocal: false,
+      microphoneEnabled: participant.isMicrophoneEnabled,
     };
   }
 

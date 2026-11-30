@@ -1,10 +1,9 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { MAX_PARTICIPANTS, ROOM_NAME_MAX_LENGTH, type MeResponse, type RoomSummary } from "@mono-talk/shared";
+import { ROOM_NAME_MAX_LENGTH, type MeResponse, type RoomSummary } from "@mono-talk/shared";
 import { ApiRequestError } from "../api/client";
 import { createRoom, fetchRooms } from "../api/rooms";
 import { AppHeader } from "../components/AppHeader";
 import { errorMessageKey, useI18n, type MessageKey } from "../i18n";
-import { participantCountKey } from "../i18n/plural";
 
 export interface RoomsScreenProps {
   readonly me: MeResponse;
@@ -21,7 +20,7 @@ function actionErrorKey(error: unknown): MessageKey {
 
 /** Room list and creation (design §8.2). */
 export function RoomsScreen({ me, onLogout, onNavigate }: RoomsScreenProps) {
-  const { t, locale } = useI18n();
+  const { t } = useI18n();
   const [rooms, setRooms] = useState<RoomSummary[] | null>(null);
   const [loadError, setLoadError] = useState(false);
   const [name, setName] = useState("");
@@ -70,7 +69,6 @@ export function RoomsScreen({ me, onLogout, onNavigate }: RoomsScreenProps) {
 
         <section>
           <h2 className="text-lg font-semibold">{t("roomsTitle")}</h2>
-          <p className="text-sm text-slate-400">{t("roomsSubtitle")}</p>
         </section>
 
         {loadError ? (
@@ -94,40 +92,21 @@ export function RoomsScreen({ me, onLogout, onNavigate }: RoomsScreenProps) {
           ) : rooms.length === 0 ? (
             <p className="text-sm text-slate-500">{t("roomsEmpty")}</p>
           ) : (
-            rooms.map((room) => {
-              const active = room.activeCount;
-              return (
-                <button
-                  key={room.id}
-                  type="button"
-                  data-testid={`room-${room.id}`}
-                  onClick={() => {
-                    onNavigate(`/rooms/${room.id}`);
-                  }}
-                  className="flex items-center justify-between gap-4 rounded-2xl border border-slate-800 bg-slate-900/60 px-4 py-3 text-left transition-colors hover:border-slate-700"
-                >
-                  <span className="min-w-0">
-                    <span className="block truncate text-sm font-semibold">
-                      {room.name}
-                    </span>
-                    <span className="mt-0.5 block text-xs text-slate-500">
-                      {active === null
-                        ? null
-                        : `${t("roomsOnline", {
-                            active,
-                            capacity: MAX_PARTICIPANTS,
-                          })} · `}
-                      {t(participantCountKey(locale, room.memberCount), {
-                        count: room.memberCount,
-                      })}
-                    </span>
-                  </span>
-                  <span className="shrink-0 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950">
-                    {t("roomJoin")}
-                  </span>
-                </button>
-              );
-            })
+            rooms.map((room) => (
+              <button
+                key={room.id}
+                type="button"
+                data-testid={`room-${room.id}`}
+                onClick={() => {
+                  onNavigate(`/rooms/${room.id}`);
+                }}
+                className="rounded-2xl border border-slate-800 bg-slate-900/60 px-4 py-3 text-left transition-colors hover:border-slate-700"
+              >
+                <span className="block truncate text-sm font-semibold">
+                  {room.name}
+                </span>
+              </button>
+            ))
           )}
         </section>
 
@@ -164,10 +143,6 @@ export function RoomsScreen({ me, onLogout, onNavigate }: RoomsScreenProps) {
             </button>
           </form>
         </section>
-
-        <footer className="mt-auto text-center text-xs text-slate-600">
-          {t("footerNote")}
-        </footer>
       </main>
     </div>
   );
