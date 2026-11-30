@@ -117,7 +117,7 @@ const EXPECTED_LITERAL: ReadonlyArray<readonly [string, string]> = [
   ["--warning-wash", "rgb(69 26 3 / 0.4)"],
   ["--info-wash", "rgb(8 47 73 / 0.4)"],
   ["--neutral-wash", "rgb(51 65 85 / 0.3)"],
-  ["--text-faint", "#708097"],
+  ["--text-faint", "#74859e"],
   ["--text-placeholder", PALETTE["slate-500"]],
 ];
 
@@ -332,6 +332,20 @@ describe("text contrast exceptions", () => {
     expect(ratio, `--text-faint on --surface-page is ${ratio.toFixed(2)}:1`).toBeGreaterThanOrEqual(4.5);
   });
 
+  test("faint text clears WCAG AA on a panel surface too", () => {
+    // After #2854: faint hints ("empty state", timestamps, helper lines) also
+    // sit inside cards, so the token must clear 4.5:1 on `--surface-panel` and
+    // not only on the page.
+    const ratio = contrastRatio(
+      tokenValue("--text-faint"),
+      tokenValue("--surface-panel"),
+    );
+    expect(
+      ratio,
+      `--text-faint on --surface-panel is ${ratio.toFixed(2)}:1`,
+    ).toBeGreaterThanOrEqual(4.5);
+  });
+
   test("placeholders clear the 3:1 minimum on the input surface", () => {
     // Inputs sit on `--surface-panel` (mt-1 w-full bg-slate-900 in the forms).
     const ratio = contrastRatio(
@@ -345,10 +359,17 @@ describe("text contrast exceptions", () => {
   });
 
   test("the measured ratios match the values documented in the stylesheet", () => {
-    // The token comment calls out 5.02:1 (faint) and 3.75:1 (placeholder).
+    // The token comment calls out 5.37:1 (faint on the page), 4.75:1 (faint on
+    // a panel) and 3.75:1 (placeholder on a panel input).
     expect(
       contrastRatio(tokenValue("--text-faint"), tokenValue("--surface-page")),
-    ).toBeCloseTo(5.02, 1);
+    ).toBeCloseTo(5.37, 1);
+    expect(
+      contrastRatio(
+        tokenValue("--text-faint"),
+        tokenValue("--surface-panel"),
+      ),
+    ).toBeCloseTo(4.75, 1);
     expect(
       contrastRatio(
         tokenValue("--text-placeholder"),
@@ -366,8 +387,18 @@ describe("text contrast exceptions", () => {
     expect(
       contrastRatio(PALETTE["slate-600"], tokenValue("--surface-panel")),
     ).toBeLessThan(3);
-    // Faint text is no longer slate-500 and placeholders are no longer slate-600.
+    // The pre-#2854 faint value (#708097) still cleared the page but not the
+    // panel, which is why the panel assertion is not a copy of the page one.
+    expect(
+      contrastRatio("#708097", tokenValue("--surface-page")),
+    ).toBeGreaterThanOrEqual(4.5);
+    expect(
+      contrastRatio("#708097", tokenValue("--surface-panel")),
+    ).toBeLessThan(4.5);
+    // Faint text is no longer slate-500 nor its first contrast fix, and
+    // placeholders are no longer slate-600.
     expect(tokenValue("--text-faint")).not.toBe(PALETTE["slate-500"]);
+    expect(tokenValue("--text-faint")).not.toBe("#708097");
     expect(tokenValue("--text-placeholder")).not.toBe(PALETTE["slate-600"]);
   });
 });

@@ -1,44 +1,75 @@
-import { beforeAll, describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { beforeAll, describe, expect, mock, test } from "bun:test";
+import * as realFs from "node:fs";
 import { join } from "node:path";
-import { resolveConfig, type ResolvedConfig } from "vite";
+import { resolveConfig, type Plugin, type ResolvedConfig } from "vite";
 import { APP_LANG, PAGE_SURFACE } from "../src/theme/palette";
 
 /**
- * Built theme metadata after #2841: the html `lang`, the `theme-color` meta tag
- * and the web app manifest are filled from `src/theme/palette.ts` by the build
- * itself. The pre-fix revision shipped a literal `#0f172a` (slate-900) in both
- * the meta tag and the manifest while the page surface was slate-950, and the
- * manifest repeated the language by hand.
+ * Theme metadata after #2847: there is no service worker and no PWA plugin, so
+ * the web app manifest ships as the static `public/manifest.webmanifest` and
+ * the vite theme plugin only fills the html markers (`<html lang>` and the
+ * `theme-color` meta tag) plus a build-start drift guard on that static file.
  *
- * The assertions drive the real vite config: its `transformIndexHtml` plugin
- * produces the built index.html, and the configured PWA plugin produces the
- * manifest it would write as an asset.
+ * The pre-fix revision shipped a literal `#0f172a` (slate-900) in both the meta
+ * tag and the manifest while the page surface was slate-950, and the manifest
+ * repeated the language by hand.
+ *
+ * The assertions drive the real vite config: its `transformIndexHtml` hook
+ * produces the built index.html and its `buildStart` hook is the guard that the
+ * real build runs, exercised here with a recording plugin context.
  */
 
 const WEB_ROOT = join(import.meta.dir, "..");
+const MANIFEST_PATH = join(WEB_ROOT, "public", "manifest.webmanifest");
+/** Captured before any `mock.module("node:fs")` so test-side reads stay real. */
+const readFile = realFs.readFileSync;
 
-/** `<meta name="theme-color">`, `lang=` and manifest asset of the real config. */
+/** Plugin context the theme plugin uses: `error` fails the build. */
+interface GuardContext {
+  error(message: string): void;
+}
+
+/** The hooks of `mono-talk-theme-html`, structurally as the config declares them. */
+interface ThemePlugin {
+  name: string;
+  buildStart?: (this: GuardContext) => void;
+  transformIndexHtml?:
+    | ((html: string) => string)
+    | { handler: (html: string) => string };
+}
+
+let config: ResolvedConfig;
+let themePlugin: ThemePlugin;
 let template: string;
 let builtHtml: string;
 let manifestSource: string;
 let manifest: Record<string, unknown>;
 
-/** Minimal plugin context: the PWA build hook only emits assets through it. */
-interface AssetSink {
-  emitFile(asset: { fileName: string; source: unknown }): void;
+const THEME_PLUGIN = "mono-talk-theme-html";
+
+function findThemePlugin(plugins: ReadonlyArray<Plugin | unknown>): ThemePlugin {
+  const plugin = plugins.find(
+    (candidate) => (candidate as { name?: string } | undefined)?.name === THEME_PLUGIN,
+  );
+  if (plugin === undefined) {
+    throw new Error(`vite config registers no ${THEME_PLUGIN} plugin`);
+  }
+  return plugin as unknown as ThemePlugin;
 }
 
-interface PwaBuildPlugin {
-  generateBundle: (
-    this: AssetSink,
-    options: unknown,
-    bundle: Record<string, unknown>,
-  ) => Promise<void> | void;
+/** Runs the build-start guard and returns the messages it failed the build with. */
+function runGuard(plugin: ThemePlugin): string[] {
+  const errors: string[] = [];
+  plugin.buildStart?.call({
+    error(message: string) {
+      errors.push(message);
+    },
+  });
+  return errors;
 }
 
 beforeAll(async () => {
-  const config: ResolvedConfig = await resolveConfig(
+  config = await resolveConfig(
     {
       root: WEB_ROOT,
       configFile: join(WEB_ROOT, "vite.config.ts"),
@@ -48,46 +79,18 @@ beforeAll(async () => {
     "build",
   );
 
-  template = readFileSync(join(WEB_ROOT, "index.html"), "utf8");
+  template = readFile(join(WEB_ROOT, "index.html"), "utf8");
+  manifestSource = readFile(MANIFEST_PATH, "utf8");
+  manifest = JSON.parse(manifestSource) as Record<string, unknown>;
 
-  const htmlPlugin = config.plugins.find(
-    (plugin) => plugin.name === "mono-talk-theme-html",
-  );
-  if (htmlPlugin === undefined) {
-    throw new Error("vite config registers no mono-talk-theme-html plugin");
-  }
-  const hook = htmlPlugin.transformIndexHtml;
-  const transform =
-    typeof hook === "function" ? hook : hook?.handler;
+  themePlugin = findThemePlugin(config.plugins);
+  const hook = themePlugin.transformIndexHtml;
+  const transform = typeof hook === "function" ? hook : hook?.handler;
   if (transform === undefined) {
-    throw new Error("mono-talk-theme-html has no transformIndexHtml hook");
+    throw new Error(`${THEME_PLUGIN} has no transformIndexHtml hook`);
   }
   // The hook only rewrites the template markers; the build context is unused.
-  builtHtml = (
-    transform as unknown as (html: string) => string
-  )(template);
-
-  const pwaPlugin = config.plugins.find(
-    (plugin) => plugin.name === "vite-plugin-pwa:build",
-  ) as unknown as PwaBuildPlugin | undefined;
-  if (typeof pwaPlugin?.generateBundle !== "function") {
-    throw new Error("vite config registers no vite-plugin-pwa:build plugin");
-  }
-
-  const emitted = new Map<string, unknown>();
-  const sink: AssetSink = {
-    emitFile(asset) {
-      emitted.set(asset.fileName, asset.source);
-    },
-  };
-  await pwaPlugin.generateBundle.call(sink, {}, {});
-
-  const source = emitted.get("manifest.webmanifest");
-  if (typeof source !== "string") {
-    throw new Error("the PWA build emitted no manifest.webmanifest asset");
-  }
-  manifestSource = source;
-  manifest = JSON.parse(source) as Record<string, unknown>;
+  builtHtml = (transform as unknown as (html: string) => string)(template);
 }, 60_000);
 
 /** The attribute value of the first matching tag, or null. */
@@ -100,6 +103,12 @@ describe("built index.html theme metadata", () => {
     expect(template).toContain('lang="%APP_LANG%"');
     expect(template).toContain('content="%PAGE_SURFACE%"');
     expect(template).not.toMatch(/name="theme-color"\s+content="#/);
+  });
+
+  test("links the static web app manifest", () => {
+    // No PWA plugin emits an asset any more; the shell links the file that
+    // `public/` copies to `dist/` untouched.
+    expect(template).toContain('<link rel="manifest" href="/manifest.webmanifest" />');
   });
 
   test("takes html lang and theme-color from the palette module", () => {
@@ -118,7 +127,7 @@ describe("built index.html theme metadata", () => {
   });
 });
 
-describe("built web app manifest", () => {
+describe("shipped web app manifest", () => {
   test("uses the page surface for theme and background colour", () => {
     expect(manifest["theme_color"]).toBe(PAGE_SURFACE);
     expect(manifest["background_color"]).toBe(PAGE_SURFACE);
@@ -151,6 +160,49 @@ describe("built web app manifest", () => {
       expect(hex.toLowerCase(), "unexpected literal colour in built metadata").toBe(
         PAGE_SURFACE.toLowerCase(),
       );
+    }
+  });
+});
+
+describe("build-start manifest drift guard", () => {
+  test("registers the guard on the theme plugin", () => {
+    expect(typeof themePlugin.buildStart).toBe("function");
+  });
+
+  test("accepts the shipped manifest", () => {
+    expect(runGuard(themePlugin)).toEqual([]);
+  });
+
+  test("fails the build when the static manifest drifts from the palette", async () => {
+    const drifted = {
+      lang: "en",
+      background_color: "#0f172a",
+      theme_color: "#0f172a",
+    };
+    mock.module("node:fs", () => ({
+      ...realFs,
+      readFileSync: ((path: string, options?: unknown) =>
+        String(path).endsWith("manifest.webmanifest")
+          ? JSON.stringify(drifted)
+          : (readFile as (file: string, encoding?: unknown) => unknown)(path, options)
+      ) as typeof realFs.readFileSync,
+    }));
+    try {
+      // A fresh config module instance, so its `node:fs` binding is the mocked
+      // one; the plugin code itself is the one the real build runs.
+      const specifier = "../vite.config?manifest-drift-guard";
+      const freshConfig = (await import(specifier)) as {
+        default: { plugins?: ReadonlyArray<unknown> };
+      };
+      const messages = runGuard(findThemePlugin(freshConfig.default.plugins ?? []));
+
+      expect(messages).toHaveLength(3);
+      expect(messages[0]).toContain("public/manifest.webmanifest");
+      expect(messages[0]).toContain('"lang" is "en"');
+      expect(messages[1]).toContain('"background_color" is "#0f172a"');
+      expect(messages[2]).toContain('"theme_color" is "#0f172a"');
+    } finally {
+      mock.restore();
     }
   });
 });

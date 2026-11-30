@@ -1,9 +1,11 @@
 /**
  * Theme values that also have to leave the stylesheet.
  *
- * The PWA manifest and the `theme-color` meta tag are generated from these in
- * `vite.config.ts` (the html markers are filled in there), so they cannot drift
- * from the app shell. Keep `PAGE_SURFACE` in sync with `--surface-page` in
+ * `<html lang>` and the `theme-color` meta tag are filled from these by the
+ * vite theme plugin in `vite.config.ts`. The web app manifest is a static file
+ * (`public/manifest.webmanifest`), and the same plugin asserts its `lang` and
+ * colours against these values at build start, so it cannot drift from the app
+ * shell. Keep `PAGE_SURFACE` in sync with `--surface-page` in
  * `theme/default.css`; everything else stays in the stylesheet.
  */
 
