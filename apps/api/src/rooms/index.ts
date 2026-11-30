@@ -119,14 +119,17 @@ function normaliseRoomName(name: string): string {
   return trimmed;
 }
 
-/** Client-facing websocket URL: the nginx-proxied `/rtc` path (design §5.3). */
+/**
+ * Client-facing websocket origin (design §5.3).
+ *
+ * Return only the origin: livekit-client appends `/rtc` (then `/rtc/v1`)
+ * itself, so a path here would make it request `/rtc/rtc` and loop on
+ * "v1 RTC path not found". nginx still proxies the `/rtc` path.
+ */
 function clientLiveKitUrl(config: ApiConfig): string {
   const origin = new URL(config.appOrigin);
-  origin.protocol = origin.protocol === "https:" ? "wss:" : "ws:";
-  origin.pathname = "/rtc";
-  origin.search = "";
-  origin.hash = "";
-  return origin.toString();
+  const protocol = origin.protocol === "https:" ? "wss:" : "ws:";
+  return `${protocol}//${origin.host}`;
 }
 
 function parseParticipantMetadata(

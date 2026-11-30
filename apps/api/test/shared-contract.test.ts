@@ -62,7 +62,7 @@ const ME: MeResponse = {
 
 const JOIN: JoinResponse = {
   token: "header.payload.signature",
-  url: "wss://app.example.com/rtc",
+  url: "wss://app.example.com",
   expiresAt: "2026-11-30T16:00:00.000Z",
   room: ROOM,
   participants: [

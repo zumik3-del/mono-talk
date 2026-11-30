@@ -1,6 +1,11 @@
 import { expect, test, type Page } from "@playwright/test";
-import { installApiRoutes, type JoinMode } from "./api-routes";
-import { E2E_ROOM_ID, startLiveKit, stopLiveKit } from "./fixtures";
+import { installApiRoutes, joinUrls, type JoinMode } from "./api-routes";
+import {
+  E2E_RTC_PROXY_PORT,
+  E2E_ROOM_ID,
+  startLiveKit,
+  stopLiveKit,
+} from "./fixtures";
 
 declare global {
   interface Window {
@@ -32,6 +37,7 @@ test.describe.configure({ mode: "serial" });
 
 test.beforeEach(async ({ page }) => {
   joinMode = "ok";
+  joinUrls.length = 0;
   await page.addInitScript(() => {
     localStorage.setItem("mono-talk.locale", "en");
     const connections: RTCPeerConnection[] = [];
@@ -176,6 +182,40 @@ test("a full room shows the localised capacity error", async ({ page }) => {
   await expect(page.getByText("The room is full.")).toBeVisible({
     timeout: 10_000,
   });
+});
+
+test("the join URL is the websocket origin and the SDK appends /rtc once", async ({
+  page,
+}) => {
+  const socketPaths: string[] = [];
+  page.on("websocket", (socket) => {
+    const url = new URL(socket.url());
+    if (url.port === String(E2E_RTC_PROXY_PORT)) {
+      socketPaths.push(url.pathname);
+    }
+  });
+
+  await joinRoom(page);
+
+  // The browser must consume the origin-only URL from the join response; the
+  // SDK then appends /rtc (or /rtc/v1) itself.
+  const lastJoinUrl = joinUrls.at(-1);
+  expect(lastJoinUrl).toBeDefined();
+  if (lastJoinUrl === undefined) {
+    throw new Error("the join response did not carry a URL");
+  }
+  const joinUrl = new URL(lastJoinUrl);
+  expect(joinUrl.pathname).toBe("/");
+  expect(joinUrl.search).toBe("");
+  expect(joinUrl.hash).toBe("");
+
+  // The socket reached the nginx-like proxy on its /rtc path, never a doubled
+  // /rtc/rtc (which is the production bug: a path in the handed-out URL).
+  expect(socketPaths.length).toBeGreaterThan(0);
+  for (const path of socketPaths) {
+    expect(path).not.toMatch(/^\/rtc\/rtc/);
+    expect(path === "/rtc" || path === "/rtc/v1").toBe(true);
+  }
 });
 
 test("a reconnect restores the call without transmitting during the gap", async ({

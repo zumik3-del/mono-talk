@@ -5,6 +5,7 @@ import {
   audioFixturePath,
   ensureStateDir,
   readState,
+  startRtcProxy,
   writeAudioFixture,
   writeState,
 } from "./fixtures";
@@ -30,7 +31,11 @@ export default async function globalSetup(): Promise<void> {
 
   // Clean up a previous run that did not reach teardown.
   try {
-    process.kill(readState().pid, "SIGTERM");
+    const previous = readState();
+    process.kill(previous.pid, "SIGTERM");
+    if (previous.proxyPid !== undefined) {
+      process.kill(previous.proxyPid, "SIGTERM");
+    }
   } catch {
     // No state or already gone.
   }
@@ -90,7 +95,15 @@ export default async function globalSetup(): Promise<void> {
   if (child.pid === undefined) {
     throw new Error("livekit-server started without a pid");
   }
-  writeState({ pid: child.pid, bin, args });
+  // nginx's `location /rtc` equivalent, so the browser URL stays origin-only.
+  let proxyPid: number;
+  try {
+    proxyPid = await startRtcProxy();
+  } catch (error) {
+    child.kill("SIGTERM");
+    throw error;
+  }
+  writeState({ pid: child.pid, bin, args, proxyPid });
   // Keep the dev keys in one place, so the token mint cannot drift.
   process.env.LIVEKIT_API_KEY = LIVEKIT_API_KEY;
   process.env.LIVEKIT_API_SECRET = LIVEKIT_API_SECRET;

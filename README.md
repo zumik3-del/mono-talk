@@ -26,8 +26,9 @@ local voice-activity detector.
 - `apps/web`: React 19 + Vite + TypeScript + Tailwind 4 + `vite-plugin-pwa`.
 - `packages/shared`: wire types and configuration names used by both apps.
 - Runtime: nginx serves the built static files, proxies `/api` to the API and
-  proxies `/rtc` (WebSocket) to LiveKit. The API creates rooms, mints join
-  tokens and receives LiveKit webhooks.
+  proxies `/rtc` (WebSocket) to LiveKit. The join response hands the browser
+  only the websocket origin; livekit-client appends `/rtc` itself. The API
+  creates rooms, mints join tokens and receives LiveKit webhooks.
 
 Everything is sized for a 1 vCPU / 1 GB VPS: no Postgres, Redis, monitoring
 stack or build tooling in runtime images.
@@ -168,6 +169,9 @@ docker compose up -d
 
 - `web` serves the PWA, proxies `/api/` to `api:3000` and proxies `/rtc` (the
   LiveKit signalling WebSocket) to `livekit:7880` over the compose network.
+  The join response gives the browser only the websocket origin
+  (`wss://<APP_ORIGIN>`); livekit-client appends `/rtc`, so nginx sees exactly
+  one `/rtc` prefix.
 - `api` runs migrations on start (`apps/api/docker-entrypoint.sh`) and keeps
   SQLite in the `api-data` volume.
 - `livekit` runs from `deploy/livekit/livekit.yaml`, a template rendered at
@@ -176,6 +180,7 @@ docker compose up -d
   `<APP_ORIGIN>/api/livekit/webhook` with the same key (LiveKit does not expand
   env vars in its YAML). Rooms are only created by the API (`auto_create:
   false`), and the browser reaches signalling at `wss://<APP_ORIGIN>/rtc`,
+  built by livekit-client from the origin-only URL in the join response and
   proxied by nginx.
 - Only the WebRTC media transport is published: 7881/tcp (TCP fallback) and
   7882/udp (UDP mux). Signalling on 7880 stays on the compose network; browsers

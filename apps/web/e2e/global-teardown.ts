@@ -1,11 +1,18 @@
-import { readState } from "./fixtures";
+import { readState, stopRtcProxy } from "./fixtures";
 
-/** Stops the LiveKit server started by globalSetup. */
+/** Stops the LiveKit server and the `/rtc` proxy started by globalSetup. */
 export default async function globalTeardown(): Promise<void> {
   try {
     const state = readState();
-    process.kill(state.pid, "SIGKILL");
+    try {
+      process.kill(state.pid, "SIGKILL");
+    } catch {
+      // Already stopped (the reconnect test may have replaced it).
+    }
+    if (state.proxyPid !== undefined) {
+      await stopRtcProxy(state.proxyPid);
+    }
   } catch {
-    // Already stopped (the reconnect test may have replaced it).
+    // No state file (globalSetup failed before writing it).
   }
 }

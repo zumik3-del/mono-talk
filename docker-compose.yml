@@ -45,7 +45,7 @@ services:
       DEV_LOGIN_SECOND_PASSWORD: ${DEV_LOGIN_SECOND_PASSWORD:-}
       # Server-to-LiveKit URL (room create, participant removal). The internal
       # ws:// name is correct in production too; the browser is handed
-      # wss://<APP_ORIGIN>/rtc by the join response (design §2, §9).
+      # wss://<APP_ORIGIN> and livekit-client appends /rtc (design §2, §9).
       # No default: production must state it (design §7.5).
       LIVEKIT_URL: ${LIVEKIT_URL:?LIVEKIT_URL must be set (ws://livekit:7880)}
       # Required. The API refuses the devkey/secret defaults and any secret

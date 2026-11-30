@@ -1,8 +1,10 @@
 import { spawn } from "node:child_process";
 import { createHmac } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 /**
  * Shared e2e harness state.
@@ -10,7 +12,9 @@ import { join } from "node:path";
  * The harness runs the real Vite app and a real LiveKit server, and stubs only
  * the HTTP API (including the token mint) at the Playwright routing layer.
  * That keeps the auth flow and the app's HTTP client untouched while still
- * exercising the actual WebRTC path with Chromium's fake audio device.
+ * exercising the actual WebRTC path with Chromium's fake audio device. The
+ * join response points at a small `/rtc` proxy (rtc-proxy.mjs) that stands in
+ * for nginx, so the browser connects with the production origin-only URL.
  */
 
 export const E2E_ROOM_ID = "e2e-room";
@@ -18,12 +22,20 @@ export const E2E_ROOM_NAME = "E2E test room";
 export const E2E_IDENTITY = "u-e2e";
 export const LIVEKIT_API_KEY = "devkey";
 export const LIVEKIT_API_SECRET = "secret";
-export const LIVEKIT_URL = "ws://127.0.0.1:7880";
+/**
+ * Port of the harness `/rtc` proxy (see rtc-proxy.mjs). The join response
+ * hands the browser only this origin, exactly like production, so the SDK
+ * appends `/rtc` itself and the proxy preserves the path to LiveKit.
+ */
+export const E2E_RTC_PROXY_PORT = 7888;
+export const E2E_LIVEKIT_URL = `ws://127.0.0.1:${E2E_RTC_PROXY_PORT}`;
 
 export interface HarnessState {
   readonly pid: number;
   readonly bin: string;
   readonly args: readonly string[];
+  /** pid of the `/rtc` proxy child, when one was started. */
+  readonly proxyPid?: number;
 }
 
 export function stateDir(): string {
@@ -141,6 +153,75 @@ async function waitForLiveKit(up: boolean): Promise<void> {
     });
   }
   throw new Error(`livekit-server did not become ${up ? "ready" : "stopped"}`);
+}
+
+function rtcProxyScriptPath(): string {
+  return fileURLToPath(new URL("./rtc-proxy.mjs", import.meta.url));
+}
+
+async function isPortOpen(port: number): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    const socket = connect({ host: "127.0.0.1", port });
+    socket.setTimeout(500);
+    socket.once("connect", () => {
+      socket.destroy();
+      resolve(true);
+    });
+    socket.once("timeout", () => {
+      socket.destroy();
+      resolve(false);
+    });
+    socket.once("error", () => {
+      resolve(false);
+    });
+  });
+}
+
+async function waitForPort(port: number, open: boolean): Promise<void> {
+  const deadline = Date.now() + 15_000;
+  while (Date.now() < deadline) {
+    if ((await isPortOpen(port)) === open) {
+      return;
+    }
+    await new Promise((resolve) => {
+      setTimeout(resolve, 100);
+    });
+  }
+  throw new Error(`port ${port} did not become ${open ? "ready" : "closed"}`);
+}
+
+/**
+ * Starts the `/rtc` proxy that stands in for nginx (see rtc-proxy.mjs) and
+ * returns its pid.
+ */
+export async function startRtcProxy(): Promise<number> {
+  if (await isPortOpen(E2E_RTC_PROXY_PORT)) {
+    throw new Error(
+      `port ${E2E_RTC_PROXY_PORT} is already in use; stop the other rtc proxy before running e2e`,
+    );
+  }
+  const child = spawn(process.execPath, [rtcProxyScriptPath()], {
+    stdio: "ignore",
+    env: {
+      ...process.env,
+      E2E_RTC_PROXY_PORT: String(E2E_RTC_PROXY_PORT),
+    },
+  });
+  if (child.pid === undefined) {
+    throw new Error("rtc proxy started without a pid");
+  }
+  await waitForPort(E2E_RTC_PROXY_PORT, true);
+  return child.pid;
+}
+
+/** Stops the harness `/rtc` proxy and waits for its port to close. */
+export async function stopRtcProxy(pid: number): Promise<void> {
+  try {
+    process.kill(pid, "SIGTERM");
+  } catch {
+    // Already gone.
+  }
+  await waitForPort(E2E_RTC_PROXY_PORT, false);
 }
 
 /** Stops the harness LiveKit server (used by the reconnect test). */

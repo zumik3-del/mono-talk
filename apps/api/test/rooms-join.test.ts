@@ -14,6 +14,7 @@ import {
   FakeLiveKit,
   createRoomAs,
   joinAs,
+  joinBody,
   memberRow,
   userByName,
 } from "./support/rooms";
@@ -98,6 +99,32 @@ describe("room join", () => {
       );
       expect(livekit.mintInputs).toHaveLength(2);
       expect(livekit.mintInputs[1]?.identity).toBe(memberId);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  test("join hands out the websocket origin so the SDK appends /rtc exactly once", async () => {
+    const { h, memberCookie, roomId } = await setup();
+    try {
+      const response = await joinAs(h, memberCookie, roomId);
+      expect(response.status).toBe(200);
+      const body = await joinBody(response);
+
+      const joined = new URL(body.url);
+      expect(joined.protocol).toBe("wss:");
+      expect(joined.host).toBe(new URL(h.config.appOrigin).host);
+      // Origin only: a path already carrying /rtc would become /rtc/rtc,
+      // because livekit-client appends /rtc (then /rtc/v1) itself.
+      expect(joined.pathname).toBe("/");
+      expect(joined.search).toBe("");
+      expect(joined.hash).toBe("");
+
+      // Mirror livekit-client's createV0RtcUrl: append "rtc" to the pathname.
+      const rtc = new URL(body.url);
+      rtc.pathname = `${rtc.pathname.endsWith("/") ? rtc.pathname : `${rtc.pathname}/`}rtc`;
+      expect(rtc.pathname).toBe("/rtc");
+      expect(rtc.pathname.split("/").filter(Boolean)).toEqual(["rtc"]);
     } finally {
       h.cleanup();
     }
