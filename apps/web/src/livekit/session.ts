@@ -283,8 +283,11 @@ export class CallSession {
         this.setPhase("reconnecting");
       })
       .on(RoomEvent.SignalReconnecting, () => {
-        this.controller.notifyDisconnected();
-        this.setPhase("reconnecting");
+        // Signal-only drop: media keeps flowing over the same peer connection,
+        // so the gate and the in-call UI are left alone. The SDK resolves this
+        // with RoomEvent.Reconnected; a media failure additionally emits
+        // RoomEvent.Reconnecting, which is the event that suspends the gate.
+        console.debug("signalling connection lost, media unaffected");
       })
       .on(RoomEvent.Reconnected, () => {
         this.reconnectAttempt = 0;
