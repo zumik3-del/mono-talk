@@ -1,4 +1,8 @@
 import { describe, expect, mock, test } from "bun:test";
+import {
+  CAP_REARM_MS,
+  MAX_CONTINUOUS_TRANSMIT_MS,
+} from "../src/transmit/constants";
 import type { TransmitMachine } from "../src/transmit/machine";
 
 /**
@@ -160,5 +164,34 @@ describe("transmit controller", () => {
     // Past the original 400 ms deadline: the timer must not have closed it.
     await sleep(400);
     expect(machine.state).toBe("Open");
+  });
+
+  test("the configured close threshold reaches the machine's cap re-arm", () => {
+    let now = 0;
+    const controller = new TransmitController({
+      now: () => now,
+      vadOpenThresholdDbfs: -46,
+      vadCloseThresholdDbfs: -53,
+    });
+    controller.attachTrack(fakeTrack());
+    const machine = internals(controller).machine;
+
+    machine.dispatch({ type: "vad:speech", at: 0 });
+    now = MAX_CONTINUOUS_TRANSMIT_MS;
+    machine.dispatch({ type: "vad:tick", rmsDb: -50, at: now });
+    expect(machine.state).toBe("Capped");
+
+    // -50 dBFS is above the configured -53 close threshold, so it must not
+    // start the 2 s silence window that re-arms the cap.
+    now += CAP_REARM_MS;
+    machine.dispatch({ type: "vad:tick", rmsDb: -50, at: now });
+    expect(machine.state).toBe("Capped");
+
+    // -55 dBFS is below it: 2 s of that re-arms the gate.
+    now += 1_000;
+    machine.dispatch({ type: "vad:tick", rmsDb: -55, at: now });
+    now += CAP_REARM_MS;
+    machine.dispatch({ type: "vad:tick", rmsDb: -55, at: now });
+    expect(machine.state).toBe("Armed");
   });
 });

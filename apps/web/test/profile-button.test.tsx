@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { act, createElement, type ReactElement } from "react";
-import { createRoot, type Root } from "react-dom/client";
+import type { Root } from "react-dom/client";
 import type { MeResponse } from "@mono-talk/shared";
 
 /**
@@ -15,12 +15,17 @@ type I18nModule = typeof import("../src/i18n");
 
 let ProfileButton: ProfileButtonModule["ProfileButton"];
 let I18nProvider: I18nModule["I18nProvider"];
+let createRoot: typeof import("react-dom/client").createRoot;
 
 beforeAll(async () => {
   GlobalRegistrator.register({ url: "http://localhost/rooms" });
   // `useEffect` must run synchronously inside `act`.
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT =
     true;
+  // Imported only after the DOM exists: react-dom decides once at module load
+  // whether native `input` events are supported, and the range slider's
+  // onChange depends on that decision.
+  ({ createRoot } = await import("react-dom/client"));
   ({ ProfileButton } = await import("../src/components/ProfileButton"));
   ({ I18nProvider } = await import("../src/i18n"));
 });
@@ -57,6 +62,9 @@ beforeEach(() => {
   navigations = [];
   logouts = 0;
   globalThis.localStorage.setItem("mono-talk.locale", "en");
+  // Device settings from #2830 must not leak between tests.
+  globalThis.localStorage.removeItem("mono-talk.joinMuted");
+  globalThis.localStorage.removeItem("mono-talk.micSensitivity");
   container = document.createElement("div");
   document.body.append(container);
   root = null;
@@ -312,3 +320,201 @@ describe("ProfileButton entries and dismissal", () => {
     expect(document.activeElement).not.toBe(trigger());
   });
 });
+
+/** Device settings from #2830: join-muted switch and sensitivity slider. */
+describe("ProfileButton device settings", () => {
+  const JOIN_MUTED_KEY = "mono-talk.joinMuted";
+  const SENSITIVITY_KEY = "mono-talk.micSensitivity";
+  const DOCUMENT_POSITION_FOLLOWING = 4;
+
+  function joinMutedSwitch(): HTMLInputElement {
+    const element = dialog()?.querySelector<HTMLInputElement>(
+      '[data-testid="profile-join-muted"]',
+    );
+    if (element === null || element === undefined) {
+      throw new Error("the join-muted switch must be rendered");
+    }
+    return element;
+  }
+
+  function sensitivitySlider(): HTMLInputElement {
+    const element = dialog()?.querySelector<HTMLInputElement>(
+      '[data-testid="profile-mic-sensitivity"]',
+    );
+    if (element === null || element === undefined) {
+      throw new Error("the sensitivity slider must be rendered");
+    }
+    return element;
+  }
+
+  function languageButton(): HTMLButtonElement {
+    const element = dialog()?.querySelector<HTMLButtonElement>(
+      '[aria-label="Switch language to RU"]',
+    );
+    if (element === null || element === undefined) {
+      throw new Error("the language switch must be rendered");
+    }
+    return element;
+  }
+
+  /**
+   * Writes through the prototype setter, bypassing React's value tracker.
+   * A direct `input.checked = ...` is recorded by the tracker, so the click
+   * event that follows looks unchanged and React skips onChange.
+   */
+  function setNative(
+    input: HTMLInputElement,
+    property: "checked" | "value",
+    value: boolean | string,
+  ): void {
+    const descriptor = Object.getOwnPropertyDescriptor(
+      globalThis.HTMLInputElement.prototype,
+      property,
+    );
+    const setter = descriptor?.set;
+    if (setter === undefined) {
+      throw new Error(`HTMLInputElement.${property} has no setter`);
+    }
+    setter.call(input, value);
+  }
+
+  async function setChecked(
+    input: HTMLInputElement,
+    checked: boolean,
+  ): Promise<void> {
+    setNative(input, "checked", checked);
+    // React's onChange for a checkbox arrives as an input/change event; a
+    // click is included for parity with a real pointer interaction.
+    for (const type of ["input", "change", "click"]) {
+      await dispatch(
+        input,
+        new globalThis.window.Event(type, {
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    }
+  }
+
+  async function setRange(input: HTMLInputElement, value: number): Promise<void> {
+    setNative(input, "value", String(value));
+    // react-dom picks its event path once at module load: with a DOM present it
+    // listens to native `input`, otherwise to the legacy propertychange
+    // polyfill driven by focusin + keyup. Dispatch both evolutions so the test
+    // works whichever module instance the suite shares.
+    await dispatch(
+      input,
+      new globalThis.window.Event("focusin", {
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    for (const type of ["input", "change"]) {
+      await dispatch(
+        input,
+        new globalThis.window.Event(type, {
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    }
+    await dispatch(
+      input,
+      new globalThis.window.KeyboardEvent("keyup", {
+        bubbles: true,
+        cancelable: true,
+        key: "ArrowRight",
+      }),
+    );
+  }
+
+  test("the switch and slider render below the language row", async () => {
+    await open(RIDER);
+
+    expect(dialog()?.textContent).toContain("Join with the microphone muted");
+    expect(dialog()?.textContent).toContain("Microphone sensitivity");
+
+    const language = languageButton();
+    expect(
+      language.compareDocumentPosition(joinMutedSwitch()) &
+        DOCUMENT_POSITION_FOLLOWING,
+    ).toBe(DOCUMENT_POSITION_FOLLOWING);
+    expect(
+      joinMutedSwitch().compareDocumentPosition(sensitivitySlider()) &
+        DOCUMENT_POSITION_FOLLOWING,
+    ).toBe(DOCUMENT_POSITION_FOLLOWING);
+  });
+
+  test("the dialog renders the stored values on open", async () => {
+    globalThis.localStorage.setItem(JOIN_MUTED_KEY, "true");
+    globalThis.localStorage.setItem(SENSITIVITY_KEY, "4");
+
+    await open(RIDER);
+
+    expect(joinMutedSwitch().checked).toBe(true);
+    const slider = sensitivitySlider();
+    expect(slider.value).toBe("4");
+    expect(slider.getAttribute("min")).toBe("0");
+    expect(slider.getAttribute("max")).toBe("4");
+    expect(slider.getAttribute("step")).toBe("1");
+    expect(slider.getAttribute("aria-valuetext")).toBe("Level 5 of 5");
+  });
+
+  test("the defaults render as unmuted at level 2 of 5", async () => {
+    await open(RIDER);
+
+    expect(joinMutedSwitch().checked).toBe(false);
+    expect(sensitivitySlider().value).toBe("2");
+    expect(sensitivitySlider().getAttribute("aria-valuetext")).toBe(
+      "Level 3 of 5",
+    );
+  });
+
+  test("changing the switch persists immediately and stays open", async () => {
+    await open(RIDER);
+
+    await setChecked(joinMutedSwitch(), true);
+
+    expect(globalThis.localStorage.getItem(JOIN_MUTED_KEY)).toBe("true");
+    expect(joinMutedSwitch().checked).toBe(true);
+    expect(dialog()).not.toBeNull();
+
+    await setChecked(joinMutedSwitch(), false);
+
+    expect(globalThis.localStorage.getItem(JOIN_MUTED_KEY)).toBe("false");
+  });
+
+  test("moving the slider persists the level and updates aria-valuetext", async () => {
+    await open(RIDER);
+
+    const slider = sensitivitySlider();
+    await setRange(slider, 4);
+
+    expect(globalThis.localStorage.getItem(SENSITIVITY_KEY)).toBe("4");
+    expect(slider.value).toBe("4");
+    expect(slider.getAttribute("aria-valuetext")).toBe("Level 5 of 5");
+    expect(dialog()).not.toBeNull();
+
+    await setRange(slider, 0);
+
+    expect(globalThis.localStorage.getItem(SENSITIVITY_KEY)).toBe("0");
+    expect(slider.getAttribute("aria-valuetext")).toBe("Level 1 of 5");
+  });
+
+  test("a reopened dialog shows the values written in the previous session", async () => {
+    await open(RIDER);
+    await setChecked(joinMutedSwitch(), true);
+    await setRange(sensitivitySlider(), 3);
+    await pressEscape();
+    expect(dialog()).toBeNull();
+
+    await click(trigger());
+
+    expect(joinMutedSwitch().checked).toBe(true);
+    expect(sensitivitySlider().value).toBe("3");
+    expect(sensitivitySlider().getAttribute("aria-valuetext")).toBe(
+      "Level 4 of 5",
+    );
+  });
+});
+
