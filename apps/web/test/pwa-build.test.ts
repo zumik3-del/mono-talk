@@ -11,15 +11,24 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { APP_LANG, PAGE_SURFACE } from "../src/theme/palette";
+import { createWebSandbox, REAL_WEB_ROOT, type WebSandbox } from "./helpers/web-sandbox";
 
 /**
  * The web app manifest is a static file, and the build must emit no service
  * worker of any kind: the removal is a product decision, not an accident of
  * configuration. These tests run the real `vite build` and inspect its output,
  * and prove the theme guard fails when the manifest drifts from the palette.
+ *
+ * The drift cases must never write the tracked manifest: the checkout is read
+ * only. `vite.config.ts` resolves `public/manifest.webmanifest` relative to
+ * itself, so the drift builds run against a throwaway copy of the web root and
+ * the guard reads the copy. Writing the tracked file in place raced with every
+ * other test that reads the manifest (`theme-metadata`, `theme-tokens`) under
+ * one `bun test` run, and left the checkout drifted when a build started
+ * between a drift write and its restore.
  */
 
-const webRoot = join(import.meta.dir, "..");
+const webRoot = REAL_WEB_ROOT;
 const manifestPath = join(webRoot, "public", "manifest.webmanifest");
 
 const pristineManifest = readFileSync(manifestPath, "utf8");
@@ -31,11 +40,11 @@ interface BuildResult {
   readonly output: string;
 }
 
-/** Runs the real production build into `outDir`. */
-function build(outDir: string): BuildResult {
+/** Runs the real production build of the web root at `root` into `outDir`. */
+function build(root: string, outDir: string): BuildResult {
   const result = Bun.spawnSync({
     cmd: ["bun", "--bun", "vite", "build", "--outDir", outDir, "--emptyOutDir"],
-    cwd: webRoot,
+    cwd: root,
     stdout: "pipe",
     stderr: "pipe",
     env: { ...process.env, NO_COLOR: "1" },
@@ -70,15 +79,14 @@ let distDir: string;
 
 beforeAll(() => {
   distDir = freshOutDir("dist");
-  const result = build(distDir);
+  const result = build(webRoot, distDir);
   if (result.code !== 0) {
     throw new Error(`pristine build failed:\n${result.output}`);
   }
 });
 
 afterAll(() => {
-  // The guard test mutates the manifest; never leave it drifted.
-  writeFileSync(manifestPath, pristineManifest);
+  // Nothing here writes the checkout: the drift cases own a sandbox copy.
   for (const dir of tempDirs) {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -153,21 +161,50 @@ describe("the static manifest matches the palette module", () => {
       JSON.parse(pristineManifest),
     );
   });
+});
+
+describe("the build rejects a drifted manifest", () => {
+  let sandbox: WebSandbox;
+
+  beforeAll(() => {
+    sandbox = createWebSandbox();
+    if (readFileSync(sandbox.manifestPath, "utf8") !== pristineManifest) {
+      throw new Error("the sandbox must start from the shipped manifest");
+    }
+  });
+
+  afterAll(() => {
+    sandbox.remove();
+  });
+
+  test("the sandbox copy builds cleanly before any drift", () => {
+    // Control for the drift cases: proves a non-zero exit below is the guard
+    // reacting to the drift, not a broken sandbox.
+    const outDir = freshOutDir("sandbox-control");
+    const result = build(sandbox.webRoot, outDir);
+
+    expect(result.code, result.output).toBe(0);
+    expect(existsSync(join(outDir, "manifest.webmanifest"))).toBe(true);
+  });
 
   for (const field of ["lang", "theme_color", "background_color"] as const) {
     test(`the build fails when the manifest drifts on ${field}`, () => {
       const drifted = JSON.parse(pristineManifest) as Record<string, unknown>;
       drifted[field] = field === "lang" ? "en" : "#ffffff";
-      writeFileSync(manifestPath, `${JSON.stringify(drifted, null, 2)}\n`);
+      writeFileSync(sandbox.manifestPath, `${JSON.stringify(drifted, null, 2)}\n`);
       try {
-        const result = build(freshOutDir(`drift-${field}`));
-        expect(result.code).not.toBe(0);
+        const result = build(sandbox.webRoot, freshOutDir(`drift-${field}`));
+        expect(result.code, result.output).not.toBe(0);
         expect(result.output).toContain(`"${field}"`);
         expect(result.output).toContain("manifest.webmanifest");
         expect(result.output).toContain("src/theme/palette.ts");
       } finally {
-        writeFileSync(manifestPath, pristineManifest);
+        writeFileSync(sandbox.manifestPath, pristineManifest);
       }
     });
   }
+
+  test("the drift cases never write the tracked manifest", () => {
+    expect(readFileSync(manifestPath, "utf8")).toBe(pristineManifest);
+  });
 });
