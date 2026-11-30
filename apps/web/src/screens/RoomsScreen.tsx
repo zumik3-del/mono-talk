@@ -1,9 +1,15 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { ROOM_NAME_MAX_LENGTH, type MeResponse, type RoomSummary } from "@mono-talk/shared";
+import {
+  MAX_PARTICIPANTS,
+  ROOM_NAME_MAX_LENGTH,
+  type MeResponse,
+  type RoomSummary,
+} from "@mono-talk/shared";
 import { ApiRequestError } from "../api/client";
 import { createRoom, fetchRooms } from "../api/rooms";
 import { AppHeader } from "../components/AppHeader";
 import { errorMessageKey, useI18n, type MessageKey } from "../i18n";
+import { unlockAudio } from "../transmit/audioUnlock";
 
 export interface RoomsScreenProps {
   readonly me: MeResponse;
@@ -40,6 +46,23 @@ export function RoomsScreen({ me, onLogout, onNavigate }: RoomsScreenProps) {
     void reload();
   }, [reload]);
 
+  // Occupancy changes while the rider is away (another tab, the call screen);
+  // refresh whenever the list becomes visible again.
+  useEffect(() => {
+    if (typeof document === "undefined") {
+      return;
+    }
+    const onVisibilityChange = (): void => {
+      if (document.visibilityState === "visible") {
+        void reload();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [reload]);
+
   const create = useCallback(
     async (event: FormEvent<HTMLFormElement>): Promise<void> => {
       event.preventDefault();
@@ -51,6 +74,7 @@ export function RoomsScreen({ me, onLogout, onNavigate }: RoomsScreenProps) {
       setErrorKey(null);
       try {
         const room = await createRoom(trimmed);
+        unlockAudio();
         setName("");
         onNavigate(`/rooms/${room.id}`);
       } catch (error) {
@@ -98,12 +122,20 @@ export function RoomsScreen({ me, onLogout, onNavigate }: RoomsScreenProps) {
                 type="button"
                 data-testid={`room-${room.id}`}
                 onClick={() => {
+                  // Unlock the call audio inside the tap (design §8.5).
+                  unlockAudio();
                   onNavigate(`/rooms/${room.id}`);
                 }}
-                className="rounded-2xl border border-slate-800 bg-slate-900/60 px-4 py-3 text-left transition-colors hover:border-slate-700"
+                className="flex items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-slate-900/60 px-4 py-3 text-left transition-colors hover:border-slate-700"
               >
-                <span className="block truncate text-sm font-semibold">
+                <span className="min-w-0 truncate text-sm font-semibold">
                   {room.name}
+                </span>
+                <span
+                  data-testid={`room-${room.id}-active`}
+                  className="shrink-0 text-sm tabular-nums text-slate-400"
+                >
+                  {room.activeCount ?? "-"}/{MAX_PARTICIPANTS}
                 </span>
               </button>
             ))

@@ -79,13 +79,6 @@ export const ruMessages: Messages = {
   roomCreateButton: "Создать комнату",
   roomCreateError: "Не удалось создать комнату.",
 
-  roomPrejoinBack: "К комнатам",
-  roomPrejoinTitle: "Готовы войти?",
-  roomPrejoinJoin: "Войти в комнату",
-  roomPrejoinRoster: "Участники",
-  roomPrejoinEmptyRoster: "Здесь пока никого нет.",
-  roomPrejoinMicNote:
-    "Браузер запросит микрофон при входе. Гарнитура настоятельно рекомендуется.",
   roomLoadError: "Не удалось загрузить комнату.",
   roomClosed: "Эта комната закрыта.",
 

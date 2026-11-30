@@ -1,3 +1,4 @@
+import { takeAudioContext } from "./audioUnlock";
 import {
   CAP_CUE_DURATION_MS,
   CAP_CUE_FREQUENCY_HZ,
@@ -64,6 +65,8 @@ export class TransmitController {
   private sourceNode: MediaStreamAudioSourceNode | null = null;
   private destinationNode: MediaStreamAudioDestinationNode | null = null;
   private hangoverTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Removes the one-time gesture listeners that resume a blocked context. */
+  private gestureDisarm: (() => void) | null = null;
 
   /** Self-initiated mute/unmute echoes to swallow (see `notifyExternalMute`). */
   private expectedMuteEchoes = 0;
@@ -118,12 +121,16 @@ export class TransmitController {
   }
 
   /**
-   * Creates and unlocks the analysis AudioContext. Must be called from the
-   * join click, before the first `await`: a context created later may stay
-   * suspended under Chrome's autoplay policy and the worklet would never run.
+   * Creates and unlocks the analysis AudioContext. A context unlocked by the
+   * room-card tap is reused; without a gesture (direct load or reload) the
+   * fresh context stays suspended, so a one-time pointerdown/keydown listener
+   * resumes it before the worklet can run.
    */
   prepare(): void {
     if (this.audioContext !== null) {
+      if (this.audioContext.state === "suspended") {
+        this.armGestureResume(this.audioContext);
+      }
       void this.audioContext.resume().catch(() => undefined);
       return;
     }
@@ -131,20 +138,22 @@ export class TransmitController {
       this.fail("unsupported");
       return;
     }
-    let context: AudioContext;
-    try {
-      context = new AudioContext({ sampleRate: 48_000 });
-    } catch {
-      context = new AudioContext();
+    const context = this.acquireContext();
+    if (context === null) {
+      this.fail("unsupported");
+      return;
     }
     this.audioContext = context;
-    void context.resume().catch(() => undefined);
+    if (context.state === "suspended") {
+      this.armGestureResume(context);
+      void context.resume().catch(() => undefined);
+    }
   }
 
   /**
-   * Starts the VAD loop over the mic's media track. Must be called from the
-   * join gesture (the AudioContext resumes there) and after the track has been
-   * published muted.
+   * Starts the VAD loop over the mic's media track, after the track has been
+   * published muted. The AudioContext was unlocked by `prepare()` (or, without
+   * a gesture, resumes on the first pointerdown/keydown).
    */
   async start(
     mediaTrack: MediaStreamTrack,
@@ -163,12 +172,17 @@ export class TransmitController {
 
     let context = this.audioContext;
     if (context === null || context.state === "closed") {
-      try {
-        context = new AudioContext({ sampleRate: 48_000 });
-      } catch {
-        context = new AudioContext();
+      const acquired = this.acquireContext();
+      if (acquired === null) {
+        this.fail("unsupported");
+        return null;
       }
+      context = acquired;
       this.audioContext = context;
+    }
+
+    if (context.state === "suspended") {
+      this.armGestureResume(context);
     }
 
     if (context.audioWorklet === undefined) {
@@ -219,6 +233,7 @@ export class TransmitController {
     this.clearHangoverTimer();
     this.mediaTrack = null;
     this.track = null;
+    this.disarmGestureResume();
     this.stopNodes();
     const context = this.audioContext;
     this.audioContext = null;
@@ -389,6 +404,64 @@ export class TransmitController {
         this.expectedUnmuteEchoes = 0;
       }
     }, 1_000);
+  }
+
+  /**
+   * Takes the context unlocked by the room-card tap, or creates one at 48 kHz.
+   * The caller has already checked that `AudioContext` exists.
+   */
+  private acquireContext(): AudioContext | null {
+    const shared = takeAudioContext();
+    if (shared !== null && shared.state !== "closed") {
+      return shared;
+    }
+    try {
+      return new AudioContext({ sampleRate: 48_000 });
+    } catch {
+      try {
+        return new AudioContext();
+      } catch {
+        return null;
+      }
+    }
+  }
+
+  /**
+   * Resumes a context created without a user gesture on the first pointerdown
+   * or keydown, then removes itself. The call itself keeps working while
+   * suspended; only the VAD worklet waits for the resume.
+   */
+  private armGestureResume(context: AudioContext): void {
+    if (this.gestureDisarm !== null || typeof document === "undefined") {
+      return;
+    }
+    const resume = (): void => {
+      if (context.state === "closed") {
+        this.disarmGestureResume();
+        return;
+      }
+      void context
+        .resume()
+        .then(() => {
+          if (context.state === "running") {
+            this.disarmGestureResume();
+          }
+        })
+        .catch(() => undefined);
+    };
+    document.addEventListener("pointerdown", resume);
+    document.addEventListener("keydown", resume);
+    this.gestureDisarm = () => {
+      document.removeEventListener("pointerdown", resume);
+      document.removeEventListener("keydown", resume);
+    };
+  }
+
+  private disarmGestureResume(): void {
+    if (this.gestureDisarm !== null) {
+      this.gestureDisarm();
+      this.gestureDisarm = null;
+    }
   }
 
   private playCapCue(): void {

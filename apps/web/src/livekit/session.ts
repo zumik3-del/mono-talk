@@ -49,6 +49,8 @@ export interface ParticipantView {
 
 export interface CallSnapshot {
   readonly phase: CallPhase;
+  /** From the join response; null until the first response arrives. */
+  readonly roomName: string | null;
   readonly participants: readonly ParticipantView[];
   readonly reconnectAttempt: number;
   readonly reconnectMaxAttempts: number;
@@ -147,6 +149,7 @@ export class CallSession {
   private snapshot: CallSnapshot;
   private phase: CallPhase = "prejoin";
   private errorCode: ErrorCode | null = null;
+  private roomName: string | null = null;
 
   constructor(roomId: string, me: MeResponse, deps: CallSessionDependencies = defaultDependencies()) {
     this.roomId = roomId;
@@ -155,6 +158,7 @@ export class CallSession {
     this.controller = new TransmitController();
     this.snapshot = {
       phase: "prejoin",
+      roomName: null,
       participants: [],
       reconnectAttempt: 0,
       reconnectMaxAttempts: RECONNECT_MAX_ATTEMPTS,
@@ -551,6 +555,7 @@ export class CallSession {
   private applyJoinResponse(response: JoinResponse): void {
     this.token = response.token;
     this.url = response.url;
+    this.roomName = response.room.name;
     this.tokenExpiresAt = Date.parse(response.expiresAt);
     this.scheduleTokenRefresh(response.expiresAt);
   }
@@ -632,6 +637,7 @@ export class CallSession {
   private emit(participants?: ParticipantView[]): void {
     const next: CallSnapshot = {
       phase: this.phase,
+      roomName: this.roomName,
       participants: participants ?? this.snapshot.participants,
       reconnectAttempt: this.reconnectAttempt,
       reconnectMaxAttempts: RECONNECT_MAX_ATTEMPTS,
@@ -641,6 +647,7 @@ export class CallSession {
     const previous = this.snapshot;
     if (
       previous.phase === next.phase &&
+      previous.roomName === next.roomName &&
       previous.participants === next.participants &&
       previous.reconnectAttempt === next.reconnectAttempt &&
       previous.errorCode === next.errorCode &&

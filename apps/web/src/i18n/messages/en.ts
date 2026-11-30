@@ -82,13 +82,6 @@ export const enMessages = {
   roomCreateButton: "Create room",
   roomCreateError: "Could not create the room.",
 
-  roomPrejoinBack: "Back to rooms",
-  roomPrejoinTitle: "Ready to join?",
-  roomPrejoinJoin: "Join room",
-  roomPrejoinRoster: "Riders",
-  roomPrejoinEmptyRoster: "Nobody is here yet.",
-  roomPrejoinMicNote:
-    "The browser asks for the microphone when you join. A headset is strongly recommended.",
   roomLoadError: "Could not load the room.",
   roomClosed: "This room is closed.",
 

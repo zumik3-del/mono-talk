@@ -7,11 +7,8 @@ import {
   useSyncExternalStore,
 } from "react";
 import type { MeResponse } from "@mono-talk/shared";
-import { ApiRequestError } from "../api/client";
-import { fetchRoom, type RoomDetail } from "../api/rooms";
 import { AppHeader } from "../components/AppHeader";
 import { errorMessageKey, useI18n, type MessageKey } from "../i18n";
-import { participantCountKey } from "../i18n/plural";
 import { RemoteAudio } from "../livekit/RemoteAudio";
 import { CallSession, type CallSnapshot } from "../livekit/session";
 import {
@@ -28,14 +25,7 @@ export interface RoomScreenProps {
   readonly onNavigate: (path: string) => void;
 }
 
-function loadErrorKey(error: unknown): MessageKey {
-  if (error instanceof ApiRequestError) {
-    return errorMessageKey(error.code);
-  }
-  return "roomLoadError";
-}
-
-/** Pre-join and in-call are the same route, switched by a live session. */
+/** Joining and in-call are the same route; the call starts on mount. */
 export function RoomScreen({
   roomId,
   me,
@@ -43,180 +33,71 @@ export function RoomScreen({
   onNavigate,
 }: RoomScreenProps) {
   const { t } = useI18n();
-  const [detail, setDetail] = useState<RoomDetail | null>(null);
-  const [loadError, setLoadError] = useState<MessageKey | null>(null);
   const [session, setSession] = useState<CallSession | null>(null);
-  const liveSessionRef = useRef<CallSession | null>(null);
+  const createdRef = useRef<{
+    readonly roomId: string;
+    readonly session: CallSession;
+  } | null>(null);
+  const attachedRef = useRef<CallSession | null>(null);
 
   useEffect(() => {
-    let cancelled = false;
-    setDetail(null);
-    setLoadError(null);
-    fetchRoom(roomId)
-      .then((next) => {
-        if (!cancelled) {
-          setDetail(next);
-        }
-      })
-      .catch((error: unknown) => {
-        if (!cancelled) {
-          setLoadError(loadErrorKey(error));
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [roomId]);
-
-  useEffect(() => {
-    if (session === null) {
-      liveSessionRef.current = null;
-      return;
+    let entry = createdRef.current;
+    if (entry === null || entry.roomId !== roomId) {
+      const created = new CallSession(roomId, me);
+      entry = { roomId, session: created };
+      createdRef.current = entry;
+      setSession(created);
+      // No prejoin: the room-card tap already unlocked the AudioContext; a
+      // direct load arms a one-time gesture listener in the controller.
+      void created.join();
+    } else {
+      setSession(entry.session);
     }
-    liveSessionRef.current = session;
+    const target = entry.session;
+    attachedRef.current = target;
     return () => {
-      liveSessionRef.current = null;
-      const target = session;
+      if (attachedRef.current === target) {
+        attachedRef.current = null;
+      }
       // StrictMode runs setup -> cleanup -> setup on mount. Only dispose when
       // the session is really gone, not during that simulated unmount.
       setTimeout(() => {
-        if (liveSessionRef.current !== target) {
+        if (attachedRef.current !== target) {
           void target.dispose();
         }
       }, 0);
     };
-  }, [session]);
-
-  const join = useCallback((): void => {
-    // The AudioContext unlock must happen inside this click (design §8.5).
-    const next = new CallSession(roomId, me);
-    setSession(next);
-    void next.join();
   }, [roomId, me]);
 
   const backToRooms = useCallback((): void => {
     onNavigate("/rooms");
   }, [onNavigate]);
 
-  const backToPrejoin = useCallback((): void => {
-    if (session !== null) {
-      void session.dispose();
-      setSession(null);
-    }
-    void fetchRoom(roomId)
-      .then(setDetail)
-      .catch(() => undefined);
-  }, [roomId, session]);
-
-  if (session !== null) {
+  if (session === null) {
     return (
-      <InCall
-        session={session}
-        roomName={detail?.room.name ?? ""}
-        me={me}
-        onLogout={onLogout}
-        onNavigate={onNavigate}
-        onLeave={backToRooms}
-        onBack={backToPrejoin}
-      />
+      <div className="min-h-screen bg-slate-950 text-slate-100">
+        <main className="mx-auto flex min-h-screen max-w-2xl flex-col gap-6 px-5 py-8">
+          <AppHeader me={me} onLogout={onLogout} onNavigate={onNavigate} />
+          <p
+            data-testid="call-joining"
+            className="text-sm text-slate-500"
+          >
+            {t("callConnecting")}
+          </p>
+        </main>
+      </div>
     );
   }
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100">
-      <main className="mx-auto flex min-h-screen max-w-2xl flex-col gap-6 px-5 py-8">
-        <AppHeader me={me} onLogout={onLogout} onNavigate={onNavigate} />
-
-        {loadError !== null ? (
-          <div className="rounded-lg border border-rose-800 bg-rose-950/40 px-3 py-2 text-sm text-rose-300">
-            <p>{t(loadError)}</p>
-            <button
-              type="button"
-              onClick={backToRooms}
-              className="mt-2 rounded-md border border-rose-700 px-2 py-1 text-xs"
-            >
-              {t("roomPrejoinBack")}
-            </button>
-          </div>
-        ) : detail === null ? (
-          <p className="text-sm text-slate-500">{t("healthLoading")}</p>
-        ) : (
-          <PreJoin detail={detail} onJoin={join} onBack={backToRooms} />
-        )}
-      </main>
-    </div>
-  );
-}
-
-function PreJoin({
-  detail,
-  onJoin,
-  onBack,
-}: {
-  readonly detail: RoomDetail;
-  readonly onJoin: () => void;
-  readonly onBack: () => void;
-}) {
-  const { t, locale } = useI18n();
-  const participants = detail.participants;
-
-  return (
-    <>
-      <section className="rounded-2xl border border-slate-800 bg-slate-900/60 p-6">
-        <p className="text-xs uppercase tracking-wide text-slate-500">
-          {t("roomPrejoinRoster")}
-        </p>
-        <h2 className="mt-1 text-2xl font-semibold">{detail.room.name}</h2>
-        <p className="mt-1 text-sm text-slate-400">
-          {t(participantCountKey(locale, detail.room.memberCount), {
-            count: detail.room.memberCount,
-          })}
-        </p>
-        <button
-          type="button"
-          data-testid="join-button"
-          onClick={onJoin}
-          className="mt-5 w-full rounded-xl bg-emerald-500 px-4 py-3 text-center text-base font-semibold text-slate-950"
-        >
-          {t("roomPrejoinJoin")}
-        </button>
-        <p className="mt-3 text-xs text-slate-500">{t("roomPrejoinMicNote")}</p>
-      </section>
-
-      <section className="rounded-2xl border border-slate-800 p-4">
-        <h3 className="mb-3 text-sm font-semibold uppercase tracking-wide text-slate-400">
-          {t("roomPrejoinRoster")}
-        </h3>
-        {participants.length === 0 ? (
-          <p className="text-sm text-slate-500">
-            {t("roomPrejoinEmptyRoster")}
-          </p>
-        ) : (
-          <ul className="flex flex-col gap-2">
-            {participants.map((participant) => (
-              <li
-                key={participant.identity}
-                className="flex items-center gap-3 rounded-lg border border-slate-800 px-3 py-2"
-              >
-                <Avatar
-                  name={participant.name}
-                  pictureUrl={participant.pictureUrl}
-                />
-                <span className="truncate text-sm">{participant.name}</span>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
-
-      <button
-        type="button"
-        onClick={onBack}
-        className="self-start rounded-md border border-slate-700 px-3 py-2 text-sm text-slate-300"
-      >
-        {t("roomPrejoinBack")}
-      </button>
-    </>
+    <InCall
+      session={session}
+      me={me}
+      onLogout={onLogout}
+      onNavigate={onNavigate}
+      onLeave={backToRooms}
+      onBack={backToRooms}
+    />
   );
 }
 
@@ -323,7 +204,6 @@ function isActiveCallPhase(phase: CallSnapshot["phase"]): boolean {
 
 function InCall({
   session,
-  roomName,
   me,
   onLogout,
   onNavigate,
@@ -331,7 +211,6 @@ function InCall({
   onBack,
 }: {
   readonly session: CallSession;
-  readonly roomName: string;
   readonly me: MeResponse;
   readonly onLogout: () => void;
   readonly onNavigate: (path: string) => void;
@@ -421,7 +300,7 @@ function InCall({
 
         <div className="flex items-center justify-between gap-3">
           <h2 className="min-w-0 truncate text-lg font-semibold">
-            {roomName}
+            {call.roomName ?? ""}
           </h2>
         </div>
 
@@ -630,7 +509,7 @@ function TerminalCard({
         onClick={onBack}
         className="mt-4 rounded-lg border border-slate-700 px-3 py-2 text-sm text-slate-200"
       >
-        {t("roomPrejoinBack")}
+        {t("backHome")}
       </button>
     </section>
   );
@@ -667,7 +546,7 @@ function ErrorCard({
           onClick={onBack}
           className="rounded-lg border border-rose-800 px-3 py-2 text-sm text-rose-200"
         >
-          {t("roomPrejoinBack")}
+          {t("backHome")}
         </button>
       </div>
     </section>
