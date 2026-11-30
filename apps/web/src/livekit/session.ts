@@ -8,6 +8,7 @@ import {
   Track,
   TrackEvent,
   type Participant as LiveKitParticipant,
+  type RemoteTrack,
   type RoomConnectOptions,
   type TrackPublishOptions,
 } from "livekit-client";
@@ -218,6 +219,53 @@ export class CallSession {
       this.listeners.delete(listener);
     };
   };
+
+  /**
+   * Mounts every subscribed remote audio track into `container` and follows
+   * later subscriptions. Returns a detach that drops the listeners and the
+   * elements it created.
+   *
+   * Kept on the session so screens never reach for the LiveKit room directly
+   * (architecture review M6).
+   */
+  attachRemoteAudio(container: HTMLElement): () => void {
+    const attach = (track: RemoteTrack): void => {
+      if (track.kind !== Track.Kind.Audio) {
+        return;
+      }
+      const element = track.attach();
+      element.autoplay = true;
+      element.setAttribute("playsinline", "true");
+      container.appendChild(element);
+    };
+    const detach = (track: RemoteTrack): void => {
+      for (const element of track.detach()) {
+        element.remove();
+      }
+    };
+
+    for (const participant of this.room.remoteParticipants.values()) {
+      for (const publication of participant.trackPublications.values()) {
+        if (publication.track !== undefined) {
+          attach(publication.track as RemoteTrack);
+        }
+      }
+    }
+
+    this.room.on(RoomEvent.TrackSubscribed, attach);
+    this.room.on(RoomEvent.TrackUnsubscribed, detach);
+
+    return () => {
+      this.room.off(RoomEvent.TrackSubscribed, attach);
+      this.room.off(RoomEvent.TrackUnsubscribed, detach);
+      container.replaceChildren();
+    };
+  }
+
+  /** Resumes room playback after the browser blocked autoplay. */
+  startAudio(): Promise<void> {
+    return this.room.startAudio();
+  }
 
   /**
    * Joins the room. The first call must come from the Join click: `startAudio`

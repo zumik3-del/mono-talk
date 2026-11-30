@@ -8,6 +8,11 @@ import {
 } from "react";
 import type { MeResponse } from "@mono-talk/shared";
 import { AppHeader } from "../components/AppHeader";
+import { Avatar } from "../components/ui/Avatar";
+import { Button } from "../components/ui/Button";
+import { Callout } from "../components/ui/Callout";
+import { Card } from "../components/ui/Card";
+import { ResultCard } from "../components/ui/ResultCard";
 import { errorMessageKey, useI18n, type MessageKey } from "../i18n";
 import { RemoteAudio } from "../livekit/RemoteAudio";
 import { CallSession, type CallSnapshot } from "../livekit/session";
@@ -75,15 +80,21 @@ export function RoomScreen({
 
   if (session === null) {
     return (
-      <div className="min-h-screen bg-slate-950 text-slate-100">
-        <main className="mx-auto flex min-h-screen max-w-2xl flex-col gap-6 px-5 py-8">
+      <div className="min-h-screen bg-surface text-primary">
+        <main className="mx-auto flex min-h-screen max-w-2xl flex-col gap-4 px-5 py-6">
           <AppHeader me={me} onLogout={onLogout} onNavigate={onNavigate} />
-          <p
-            data-testid="call-joining"
-            className="text-sm text-slate-500"
-          >
-            {t("callConnecting")}
-          </p>
+          <Card padding="lg" className="flex flex-col items-start gap-3">
+            <p data-testid="call-joining" className="text-sm text-faint">
+              {t("callConnecting")}
+            </p>
+            <Button
+              variant="secondary"
+              testId="join-back"
+              onClick={backToRooms}
+            >
+              {t("backHome")}
+            </Button>
+          </Card>
         </main>
       </div>
     );
@@ -101,38 +112,41 @@ export function RoomScreen({
   );
 }
 
+/** Call-status tone family; the circle reads the `status-*` token set. */
+type StatusTone = "ok" | "warning" | "error" | "info" | "idle";
+
 interface StatusDescriptor {
   readonly key: MessageKey;
-  readonly tone: "emerald" | "amber" | "rose" | "sky" | "slate";
+  readonly tone: StatusTone;
 }
 
 const TONE_CLASSES: Readonly<
-  Record<StatusDescriptor["tone"], { ring: string; glow: string; text: string }>
+  Record<StatusTone, { ring: string; glow: string; text: string }>
 > = {
-  emerald: {
-    ring: "border-emerald-400",
-    glow: "bg-emerald-500/15",
-    text: "text-emerald-300",
+  ok: {
+    ring: "border-status-ok",
+    glow: "bg-status-ok-wash",
+    text: "text-status-ok-fg",
   },
-  amber: {
-    ring: "border-amber-400",
-    glow: "bg-amber-500/15",
-    text: "text-amber-300",
+  warning: {
+    ring: "border-status-warning",
+    glow: "bg-status-warning-wash",
+    text: "text-status-warning-fg",
   },
-  rose: {
-    ring: "border-rose-400",
-    glow: "bg-rose-500/15",
-    text: "text-rose-300",
+  error: {
+    ring: "border-status-error",
+    glow: "bg-status-error-wash",
+    text: "text-status-error-fg",
   },
-  sky: {
-    ring: "border-sky-400",
-    glow: "bg-sky-500/15",
-    text: "text-sky-300",
+  info: {
+    ring: "border-status-info",
+    glow: "bg-status-info-wash",
+    text: "text-status-info-fg",
   },
-  slate: {
-    ring: "border-slate-600",
-    glow: "bg-slate-700/30",
-    text: "text-slate-300",
+  idle: {
+    ring: "border-status-idle",
+    glow: "bg-status-idle-wash",
+    text: "text-status-idle-fg",
   },
 };
 
@@ -141,37 +155,30 @@ function describeStatus(
   transmit: TransmitSnapshot,
 ): StatusDescriptor {
   if (call.phase === "connecting" || call.phase === "prejoin") {
-    return { key: "callConnecting", tone: "slate" };
+    return { key: "callConnecting", tone: "idle" };
   }
   if (call.phase === "reconnecting") {
-    return { key: "callReconnecting", tone: "amber" };
+    return { key: "callReconnecting", tone: "warning" };
   }
   if (call.phase === "reconnectFailed") {
-    return { key: "callReconnectFailed", tone: "rose" };
+    return { key: "callReconnectFailed", tone: "error" };
   }
-  if (transmit.error === "permission") {
-    return { key: "callPermissionTitle", tone: "rose" };
-  }
-  if (transmit.error === "device") {
-    return { key: "callDeviceTitle", tone: "rose" };
-  }
-  if (transmit.error === "unsupported") {
-    return { key: "callUnsupportedTitle", tone: "rose" };
-  }
+  // A microphone failure is spelled out by the error callout below; the
+  // circle stays generic so the same title is not rendered twice.
   switch (transmit.state) {
     case "Open":
     case "Hangover":
-      return { key: "callTalking", tone: "emerald" };
+      return { key: "callTalking", tone: "ok" };
     case "Capped":
-      return { key: "callAutoMuted", tone: "amber" };
+      return { key: "callAutoMuted", tone: "warning" };
     case "ManualMuted":
-      return { key: "callMuted", tone: "rose" };
+      return { key: "callMuted", tone: "error" };
     case "Suspended":
-      return { key: "callSuspended", tone: "amber" };
+      return { key: "callSuspended", tone: "warning" };
     case "Error":
-      return { key: "callError", tone: "rose" };
+      return { key: "callError", tone: "error" };
     case "Armed":
-      return { key: "callListening", tone: "sky" };
+      return { key: "callListening", tone: "info" };
   }
 }
 
@@ -192,6 +199,55 @@ function describeError(
     return { title: errorMessageKey(call.errorCode), hint: null };
   }
   return null;
+}
+
+/**
+ * Text for the polite live region. Only connection phases and explicit
+ * mute/error states are announced; the VAD gate's Listening/Talking seesaw is
+ * visible in the circle but never spoken. A microphone error is announced by
+ * its danger callout instead, so it is omitted here.
+ */
+function describeAnnouncement(
+  call: CallSnapshot,
+  transmit: TransmitSnapshot,
+): MessageKey | null {
+  switch (call.phase) {
+    case "prejoin":
+    case "connecting":
+      return "callConnecting";
+    case "reconnecting":
+      return "callReconnecting";
+    case "reconnectFailed":
+      return "callReconnectFailed";
+    case "duplicate":
+      return "callDuplicate";
+    case "removed":
+      return "callRemoved";
+    case "left":
+      return "callLeft";
+    case "error":
+      return call.errorCode === null
+        ? "callError"
+        : errorMessageKey(call.errorCode);
+    case "connected":
+      break;
+  }
+  if (transmit.error !== null) {
+    return null;
+  }
+  switch (transmit.state) {
+    case "ManualMuted":
+      return "callMuted";
+    case "Suspended":
+      return "callSuspended";
+    case "Error":
+      return "callError";
+    case "Armed":
+    case "Open":
+    case "Hangover":
+    case "Capped":
+      return null;
+  }
 }
 
 /** Root class that applies `overscroll-behavior-y: contain` (index.css). */
@@ -254,7 +310,7 @@ function InCall({
   const callActive = isActiveCallPhase(call.phase);
 
   // A reload cannot preserve a browser call, so ask before an accidental one.
-  // Leave is intentional: `leavingRef` silences the prompt immediately.
+  // Leaving is intentional: `leavingRef` silences the prompt immediately.
   useEffect(() => {
     if (!callActive || typeof window === "undefined") {
       return;
@@ -278,6 +334,7 @@ function InCall({
   );
   const tone = TONE_CLASSES[status.tone];
   const error = describeError(call, transmit);
+  const announcement = describeAnnouncement(call, transmit);
 
   const terminal =
     call.phase === "duplicate" ||
@@ -287,9 +344,17 @@ function InCall({
     call.phase === "prejoin" ||
     call.phase === "error" ||
     call.phase === "reconnectFailed";
+  const joining = call.phase === "connecting";
+
+  // Leaving and cancelling a pending join are the same action: `leave()` bumps
+  // the session generation, which is what cancels an in-flight join (#2842).
+  const leave = useCallback((): void => {
+    leavingRef.current = true;
+    void session.leave().then(onLeave);
+  }, [session, onLeave]);
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100">
+    <div className="min-h-screen bg-surface text-primary">
       <main className="mx-auto flex min-h-screen max-w-2xl flex-col gap-4 px-5 py-6">
         <AppHeader
           me={me}
@@ -304,73 +369,100 @@ function InCall({
           </h2>
         </div>
 
+        <p
+          role="status"
+          aria-live="polite"
+          data-testid="call-status-live"
+          className="sr-only"
+        >
+          {announcement === null ? "" : t(announcement)}
+        </p>
+
         {terminal ? (
-          <TerminalCard
-            title={
+          <ResultCard
+            tone="neutral"
+            title={t(
               call.phase === "duplicate"
                 ? "callDuplicate"
                 : call.phase === "removed"
                   ? "callRemoved"
-                  : "callLeft"
-            }
+                  : "callLeft",
+            )}
             hint={
               call.phase === "duplicate"
-                ? "callDuplicateHint"
+                ? t("callDuplicateHint")
                 : call.phase === "removed"
-                  ? "callRemovedHint"
-                  : null
+                  ? t("callRemovedHint")
+                  : undefined
             }
-            onBack={onLeave}
+            back={{ label: t("backHome"), onClick: onLeave }}
           />
         ) : failed ? (
-          <ErrorCard
-            title={
+          <ResultCard
+            tone="danger"
+            title={t(
               error?.title ??
-              (call.phase === "reconnectFailed"
-                ? "callReconnectFailed"
-                : "callError")
+                (call.phase === "reconnectFailed"
+                  ? "callReconnectFailed"
+                  : "callError"),
+            )}
+            hint={
+              error?.hint === null || error?.hint === undefined
+                ? undefined
+                : t(error.hint)
             }
-            hint={error?.hint ?? null}
-            onRetry={() => {
-              void session.retry();
+            retry={{
+              label: t("retry"),
+              onClick: () => {
+                void session.retry();
+              },
             }}
-            onBack={onBack}
+            back={{ label: t("backHome"), onClick: onBack }}
           />
+        ) : joining ? (
+          <Card padding="lg" className="flex flex-col items-start gap-3">
+            <p data-testid="call-joining" className="text-sm text-faint">
+              {t("callConnecting")}
+            </p>
+            <Button variant="secondary" testId="join-cancel" onClick={leave}>
+              {t("backHome")}
+            </Button>
+          </Card>
         ) : (
           <>
             {call.phase === "reconnecting" ? (
-              <p
-                data-testid="reconnect-banner"
-                className="rounded-lg border border-amber-800 bg-amber-950/40 px-3 py-2 text-sm text-amber-300"
-              >
+              <Callout tone="warning" testId="reconnect-banner">
                 {t("callReconnectBanner", {
                   attempt: Math.max(call.reconnectAttempt, 1),
                   max: call.reconnectMaxAttempts,
                 })}
-              </p>
+              </Callout>
             ) : null}
 
             {call.audioBlocked ? (
-              <div className="flex items-center justify-between gap-3 rounded-lg border border-sky-800 bg-sky-950/40 px-3 py-2 text-sm text-sky-300">
-                <span>{t("callAudioBlocked")}</span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    void session.room.startAudio();
-                  }}
-                  className="rounded-md border border-sky-700 px-2 py-1 text-xs"
-                >
-                  {t("callEnableAudio")}
-                </button>
-              </div>
+              <Callout
+                tone="info"
+                action={
+                  <Button
+                    size="xs"
+                    variant="secondary"
+                    onClick={() => {
+                      void session.startAudio();
+                    }}
+                  >
+                    {t("callEnableAudio")}
+                  </Button>
+                }
+              >
+                {t("callAudioBlocked")}
+              </Callout>
             ) : null}
 
             <section className="flex flex-col items-center gap-4 py-4">
               <div
                 data-testid="transmit-indicator"
                 data-state={transmit.state}
-                role="status"
-                aria-live="polite"
+                aria-hidden="true"
                 className={`grid h-44 w-44 place-items-center rounded-full border-4 ${tone.ring} ${tone.glow} text-center`}
               >
                 <span className={`px-4 text-lg font-semibold ${tone.text}`}>
@@ -380,20 +472,35 @@ function InCall({
             </section>
 
             {error !== null ? (
-              <ErrorCard
-                title={error.title}
-                hint={error.hint}
-                onRetry={() => {
-                  void session.retry();
-                }}
-                onBack={onBack}
-              />
+              <Callout
+                tone="danger"
+                title={t(error.title)}
+                action={
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      size="sm"
+                      variant="danger"
+                      onClick={() => {
+                        void session.retry();
+                      }}
+                    >
+                      {t("retry")}
+                    </Button>
+                    <Button size="sm" variant="danger-quiet" onClick={onBack}>
+                      {t("backHome")}
+                    </Button>
+                  </div>
+                }
+              >
+                {error.hint === null ? undefined : t(error.hint)}
+              </Callout>
             ) : null}
 
             <section className="flex gap-2">
-              <button
-                type="button"
-                data-testid="mute-button"
+              <Button
+                variant={transmit.isMuted ? "danger-quiet" : "secondary"}
+                className="flex-1"
+                testId="mute-button"
                 aria-pressed={transmit.isMuted}
                 onClick={() => {
                   if (transmit.isMuted) {
@@ -402,31 +509,21 @@ function InCall({
                     session.controller.requestMute();
                   }
                 }}
-                className={`flex-1 rounded-xl border px-4 py-3 text-sm font-semibold ${
-                  transmit.isMuted
-                    ? "border-rose-500 bg-rose-500/20 text-rose-200"
-                    : "border-slate-700 bg-slate-900 text-slate-200"
-                }`}
               >
                 {transmit.isMuted ? t("callUnmute") : t("callMute")}
-              </button>
-              <button
-                type="button"
-                data-testid="leave-button"
-                onClick={() => {
-                  // Leaving is intentional: silence the reload guard before
-                  // the async teardown finishes.
-                  leavingRef.current = true;
-                  void session.leave().then(onLeave);
-                }}
-                className="flex-1 rounded-xl border border-slate-700 bg-slate-900 px-4 py-3 text-sm font-semibold text-slate-200"
+              </Button>
+              <Button
+                variant="secondary"
+                className="flex-1"
+                testId="leave-button"
+                onClick={leave}
               >
                 {t("callLeave")}
-              </button>
+              </Button>
             </section>
 
-            <section className="rounded-2xl border border-slate-800 p-4">
-              <h3 className="mb-3 text-sm font-semibold uppercase tracking-wide text-slate-400">
+            <Card padding="md">
+              <h3 className="mb-3 text-sm font-semibold uppercase tracking-wide text-muted">
                 {t("callParticipants")}
               </h3>
               <ul data-testid="participants" className="flex flex-col gap-2">
@@ -445,11 +542,12 @@ function InCall({
                   return (
                     <li
                       key={participant.identity}
-                      className="flex items-center gap-3 rounded-lg border border-slate-800 px-3 py-2"
+                      className="flex items-center gap-3 rounded-lg border border-line-faint px-3 py-2"
                     >
                       <Avatar
                         name={participant.name}
                         pictureUrl={participant.pictureUrl}
+                        size="md"
                         speaking={
                           participant.isLocal
                             ? transmit.isTransmitting
@@ -459,7 +557,7 @@ function InCall({
                       <span className="min-w-0 flex-1 truncate text-sm">
                         {participant.name}
                         {participant.isLocal ? (
-                          <span className="ml-1 text-xs text-slate-500">
+                          <span className="ml-1 text-xs text-faint">
                             ({t("callYou")})
                           </span>
                         ) : null}
@@ -469,118 +567,18 @@ function InCall({
                   );
                 })}
               </ul>
-            </section>
+            </Card>
 
-            <p
-              data-testid="screen-off-warning"
-              className="rounded-lg border border-slate-800 bg-slate-900/40 px-3 py-2 text-xs text-slate-400"
-            >
+            <Callout tone="neutral" role="none" testId="screen-off-warning">
               {t("callScreenOffWarning")}
               {wakeLockSupported ? null : ` ${t("callWakeLockNote")}`}
-            </p>
+            </Callout>
           </>
         )}
 
-        <RemoteAudio room={session.room} />
+        <RemoteAudio session={session} />
       </main>
     </div>
-  );
-}
-
-function TerminalCard({
-  title,
-  hint,
-  onBack,
-}: {
-  readonly title: MessageKey;
-  readonly hint: MessageKey | null;
-  readonly onBack: () => void;
-}) {
-  const { t } = useI18n();
-  return (
-    <section className="rounded-2xl border border-slate-800 bg-slate-900/60 p-6">
-      <h3 className="text-lg font-semibold">{t(title)}</h3>
-      {hint !== null ? (
-        <p className="mt-2 text-sm text-slate-400">{t(hint)}</p>
-      ) : null}
-      <button
-        type="button"
-        onClick={onBack}
-        className="mt-4 rounded-lg border border-slate-700 px-3 py-2 text-sm text-slate-200"
-      >
-        {t("backHome")}
-      </button>
-    </section>
-  );
-}
-
-function ErrorCard({
-  title,
-  hint,
-  onRetry,
-  onBack,
-}: {
-  readonly title: MessageKey;
-  readonly hint: MessageKey | null;
-  readonly onRetry: () => void;
-  readonly onBack: () => void;
-}) {
-  const { t } = useI18n();
-  return (
-    <section className="rounded-2xl border border-rose-900 bg-rose-950/30 p-6">
-      <h3 className="text-lg font-semibold text-rose-200">{t(title)}</h3>
-      {hint !== null ? (
-        <p className="mt-2 text-sm text-rose-300/80">{t(hint)}</p>
-      ) : null}
-      <div className="mt-4 flex gap-2">
-        <button
-          type="button"
-          onClick={onRetry}
-          className="rounded-lg bg-rose-500 px-3 py-2 text-sm font-semibold text-slate-950"
-        >
-          {t("retry")}
-        </button>
-        <button
-          type="button"
-          onClick={onBack}
-          className="rounded-lg border border-rose-800 px-3 py-2 text-sm text-rose-200"
-        >
-          {t("backHome")}
-        </button>
-      </div>
-    </section>
-  );
-}
-
-function Avatar({
-  name,
-  pictureUrl,
-  speaking = false,
-}: {
-  readonly name: string;
-  readonly pictureUrl: string | null;
-  readonly speaking?: boolean;
-}) {
-  const initial = name.trim().charAt(0).toUpperCase() || "?";
-  return (
-    <span
-      className={`grid h-9 w-9 shrink-0 place-items-center rounded-full border-2 bg-slate-800 text-sm font-semibold ${
-        speaking
-          ? "border-emerald-400 text-emerald-200"
-          : "border-slate-700 text-slate-300"
-      }`}
-    >
-      {pictureUrl !== null ? (
-        <img
-          src={pictureUrl}
-          alt=""
-          className="h-full w-full rounded-full object-cover"
-          referrerPolicy="no-referrer"
-        />
-      ) : (
-        initial
-      )}
-    </span>
   );
 }
 
@@ -588,9 +586,9 @@ function Avatar({
 type MicState = "muted" | "silent" | "speaking";
 
 const MIC_TONE_CLASSES: Readonly<Record<MicState, string>> = {
-  muted: "text-rose-400",
-  silent: "text-slate-500",
-  speaking: "text-emerald-400",
+  muted: "text-mic-muted",
+  silent: "text-mic-silent",
+  speaking: "text-mic-speaking",
 };
 
 function MicIcon({ state }: { readonly state: MicState }) {
