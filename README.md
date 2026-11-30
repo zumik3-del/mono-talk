@@ -103,6 +103,16 @@ allowlist (use `ADMIN_EMAIL`, which is bootstrapped at start, or add it through
 the admin screen), and the login uses the normal session, CSRF and rate-limit
 paths.
 
+Because a dev-login pair turns the deployment into a reachable password login,
+enabling any pair also makes the API refuse to start unless `APP_ORIGIN` is
+https and `SESSION_IP_SALT` is at least 32 characters - regardless of
+`NODE_ENV`. This keeps the development defaults out of a public test instance
+that does not set `NODE_ENV=production`. The LiveKit production assertion still
+follows `NODE_ENV` only: a local host may run the test login without LiveKit, so
+on a publicly reachable host that uses the test login, review `LIVEKIT_URL`,
+`LIVEKIT_API_KEY` and `LIVEKIT_API_SECRET` by hand (the documented production
+rules in `.env.example` apply).
+
 `DEV_LOGIN_SECOND_EMAIL` / `DEV_LOGIN_SECOND_PASSWORD` add an optional second
 account under the same rules. It exists for two-device testing: LiveKit identity
 is the user id, so a real two-party call needs two distinct users. Omit it for
