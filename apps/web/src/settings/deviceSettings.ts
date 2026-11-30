@@ -85,8 +85,16 @@ export function readMicSensitivity(): number {
   if (stored === null) {
     return DEFAULT_MIC_SENSITIVITY;
   }
-  const level = Number(stored);
+  // Reject a blank value before parsing: `Number("")` and `Number("   ")` are
+  // 0, so a corrupt preference would otherwise silently read as the least
+  // sensitive step instead of the default one.
+  const trimmed = stored.trim();
+  if (trimmed === "") {
+    return DEFAULT_MIC_SENSITIVITY;
+  }
+  const level = Number(trimmed);
   if (
+    !Number.isFinite(level) ||
     !Number.isInteger(level) ||
     level < MIN_MIC_SENSITIVITY ||
     level > MAX_MIC_SENSITIVITY

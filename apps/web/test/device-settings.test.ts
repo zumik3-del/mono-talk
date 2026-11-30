@@ -140,21 +140,43 @@ describe("stored mic sensitivity", () => {
   });
 
   test("a corrupt or out-of-range value falls back to the default step", () => {
-    for (const stored of ["abc", "2.5", "-1", "5", "null", "NaN"]) {
+    for (const stored of [
+      "abc",
+      "2.5",
+      "-1",
+      "5",
+      "null",
+      "NaN",
+      "Infinity",
+      "-Infinity",
+    ]) {
       storage.values.set(MIC_SENSITIVITY_STORAGE_KEY, stored);
       expect(readMicSensitivity()).toBe(DEFAULT_MIC_SENSITIVITY);
     }
   });
 
-  // Defect in #2830 (reported, not fixed here): an empty or whitespace-only
-  // stored value is corrupt per the module doc ("a corrupt value falls back to
-  // the default step"), but `Number("")` and `Number("   ")` are 0, so it is
-  // accepted as the least-sensitive step. Kept inverted as a tripwire: once the
-  // reader rejects a blank value this test fails as an unexpected pass.
-  test.failing("DEFECT: a blank stored value falls back to the default step", () => {
-    for (const stored of ["", " ", "   "]) {
+  // Fixed in #2832: a blank or whitespace-only stored value is corrupt per the
+  // module doc ("a corrupt value falls back to the default step"). `Number("")`
+  // and `Number("   ")` are 0, so the reader trims and rejects the blank string
+  // before parsing instead of silently reading as the least-sensitive step.
+  test("a blank stored value falls back to the default step", () => {
+    for (const stored of ["", " ", "   ", "\t\n"]) {
       storage.values.set(MIC_SENSITIVITY_STORAGE_KEY, stored);
       expect(readMicSensitivity()).toBe(DEFAULT_MIC_SENSITIVITY);
+    }
+  });
+
+  // Padding is not corruption: the level survives surrounding whitespace. The
+  // non-default levels (0 and 4) prove trimming happens rather than a fallback
+  // to the default step, which is itself 2.
+  test("a padded stored value is trimmed and read as its level", () => {
+    for (const [stored, level] of [
+      [" 2 ", 2],
+      ["  0", 0],
+      ["4\t", 4],
+    ] as const) {
+      storage.values.set(MIC_SENSITIVITY_STORAGE_KEY, stored);
+      expect(readMicSensitivity()).toBe(level);
     }
   });
 
