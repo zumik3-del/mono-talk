@@ -14,6 +14,10 @@ import {
 import type { ErrorCode, JoinResponse, MeResponse } from "@mono-talk/shared";
 import { ApiRequestError } from "../api/client";
 import { joinRoom, leaveRoom } from "../api/rooms";
+import {
+  readJoinMuted,
+  readVadThresholds,
+} from "../settings/deviceSettings";
 import { TransmitController } from "../transmit/controller";
 import { OPUS_MAX_BITRATE, TOKEN_REFRESH_LEAD_MS } from "../transmit/constants";
 import { reconnectDelay, RECONNECT_MAX_ATTEMPTS } from "./reconnect";
@@ -155,7 +159,14 @@ export class CallSession {
     this.roomId = roomId;
     this.me = me;
     this.deps = deps;
-    this.controller = new TransmitController();
+    // Device settings are read once per call: joining again (room tap, direct
+    // load or reload) creates a fresh session, so a change made in the profile
+    // dialog applies at the next join, never to the call in progress.
+    const vad = readVadThresholds();
+    this.controller = new TransmitController({
+      vadOpenThresholdDbfs: vad.openThresholdDbfs,
+      vadCloseThresholdDbfs: vad.closeThresholdDbfs,
+    });
     this.snapshot = {
       phase: "prejoin",
       roomName: null,
@@ -215,6 +226,14 @@ export class CallSession {
       await this.room.connect(response.url, response.token, CONNECT_OPTIONS);
       await this.publishMutedMic();
       this.controller.notifyTrackAcquired();
+      // "Join with the microphone muted": set the manual latch before the
+      // in-call UI appears. The track is already published muted, so this only
+      // moves the gate to `ManualMuted`; the status, the button and the local
+      // rider row follow it. Read at join, so a mid-call toggle does not move
+      // the current call.
+      if (readJoinMuted()) {
+        this.controller.requestMute();
+      }
       this.setPhase("connected");
     } catch (error) {
       this.handleJoinError(error);

@@ -1,12 +1,22 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { MeResponse } from "@mono-talk/shared";
 import { useI18n } from "../i18n";
+import {
+  MAX_MIC_SENSITIVITY,
+  MIC_SENSITIVITY_OPEN_THRESHOLDS_DBFS,
+  MIN_MIC_SENSITIVITY,
+  readJoinMuted,
+  readMicSensitivity,
+  writeJoinMuted,
+  writeMicSensitivity,
+} from "../settings/deviceSettings";
 import { LocaleSwitch } from "./LocaleSwitch";
 
 /**
  * Signed-in identity control: a trigger showing the rider's avatar and name,
- * and the profile dialog it opens (role, language, admin entry, logout).
- * Used by every signed-in surface, including the compact in-call header.
+ * and the profile dialog it opens (role, language, device settings, admin
+ * entry, logout). Used by every signed-in surface, including the compact
+ * in-call header.
  */
 
 export interface ProfileButtonProps {
@@ -74,6 +84,13 @@ export function ProfileDialog({
   const { t } = useI18n();
   const closeRef = useRef<HTMLButtonElement | null>(null);
   const titleId = useId();
+  const sensitivityId = useId();
+  const [joinMuted, setJoinMuted] = useState(readJoinMuted);
+  const [sensitivity, setSensitivity] = useState(readMicSensitivity);
+  const sensitivityLabel = t("profileMicSensitivityLevel", {
+    level: sensitivity + 1,
+    total: MIC_SENSITIVITY_OPEN_THRESHOLDS_DBFS.length,
+  });
 
   useEffect(() => {
     // Move focus into the dialog as soon as it opens.
@@ -142,6 +159,52 @@ export function ProfileDialog({
         <div className="mt-4 flex items-center justify-between gap-3">
           <span className="text-xs text-slate-500">{t("languageLabel")}</span>
           <LocaleSwitch />
+        </div>
+
+        <label className="mt-4 flex items-center justify-between gap-3">
+          <span className="text-xs text-slate-500">
+            {t("profileJoinMuted")}
+          </span>
+          <input
+            type="checkbox"
+            role="switch"
+            data-testid="profile-join-muted"
+            checked={joinMuted}
+            onChange={(event) => {
+              const next = event.target.checked;
+              setJoinMuted(next);
+              writeJoinMuted(next);
+            }}
+            className="h-5 w-5 shrink-0 accent-emerald-500"
+          />
+        </label>
+
+        <div className="mt-4 flex flex-col gap-2">
+          <div className="flex items-center justify-between gap-3">
+            <label
+              htmlFor={sensitivityId}
+              className="text-xs text-slate-500"
+            >
+              {t("profileMicSensitivity")}
+            </label>
+            <span className="text-xs text-slate-400">{sensitivityLabel}</span>
+          </div>
+          <input
+            id={sensitivityId}
+            data-testid="profile-mic-sensitivity"
+            type="range"
+            min={MIN_MIC_SENSITIVITY}
+            max={MAX_MIC_SENSITIVITY}
+            step={1}
+            value={sensitivity}
+            aria-valuetext={sensitivityLabel}
+            onChange={(event) => {
+              const next = Number(event.target.value);
+              setSensitivity(next);
+              writeMicSensitivity(next);
+            }}
+            className="w-full accent-emerald-500"
+          />
         </div>
 
         {me.user.isAdmin ? (

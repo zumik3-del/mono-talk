@@ -3,7 +3,9 @@ import {
   CAP_CUE_DURATION_MS,
   CAP_CUE_FREQUENCY_HZ,
   CAP_CUE_GAIN,
+  VAD_CLOSE_THRESHOLD_DBFS,
   VAD_HANGOVER_MS,
+  VAD_OPEN_THRESHOLD_DBFS,
 } from "./constants";
 import { TransmitMachine, type TransmitState } from "./machine";
 import workletUrl from "./vad-worklet.ts?worker&url";
@@ -42,6 +44,13 @@ type Listener = () => void;
 
 export interface TransmitControllerOptions {
   readonly now?: () => number;
+  /**
+   * Energy-gate thresholds from the device sensitivity setting, captured when
+   * the controller is created. The defaults reproduce the fixed production
+   * thresholds exactly.
+   */
+  readonly vadOpenThresholdDbfs?: number;
+  readonly vadCloseThresholdDbfs?: number;
 }
 
 function initialSnapshot(): TransmitSnapshot {
@@ -57,6 +66,8 @@ function initialSnapshot(): TransmitSnapshot {
 export class TransmitController {
   private readonly machine: TransmitMachine;
   private readonly listeners = new Set<Listener>();
+  private readonly vadOpenThreshold: number;
+  private readonly vadCloseThreshold: number;
 
   private track: MuteableTrack | null = null;
   private mediaTrack: MediaStreamTrack | null = null;
@@ -77,6 +88,10 @@ export class TransmitController {
   private stopped = false;
 
   constructor(options: TransmitControllerOptions = {}) {
+    this.vadOpenThreshold =
+      options.vadOpenThresholdDbfs ?? VAD_OPEN_THRESHOLD_DBFS;
+    this.vadCloseThreshold =
+      options.vadCloseThresholdDbfs ?? VAD_CLOSE_THRESHOLD_DBFS;
     this.machine = new TransmitMachine({
       actions: {
         muteTrack: () => {
@@ -94,6 +109,7 @@ export class TransmitController {
         },
       },
       now: options.now,
+      closeThresholdDbfs: this.vadCloseThreshold,
       onChange: (previous, next) => {
         this.handleStateChange(previous, next);
       },
@@ -199,6 +215,14 @@ export class TransmitController {
         numberOfInputs: 1,
         numberOfOutputs: 1,
         outputChannelCount: [1],
+        // Sensitivity is fixed for the life of the node: the device setting is
+        // read when the call session (and so this controller) is created, so a
+        // slider change applies at the next join without touching the audio
+        // graph mid-call.
+        processorOptions: {
+          openThresholdDbfs: this.vadOpenThreshold,
+          closeThresholdDbfs: this.vadCloseThreshold,
+        },
       });
       node.port.onmessage = (event: MessageEvent<unknown>) => {
         this.handleProbe(event.data);

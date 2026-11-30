@@ -75,6 +75,12 @@ export interface TransmitActions {
 export interface TransmitMachineOptions {
   readonly actions: TransmitActions;
   readonly now?: () => number;
+  /**
+   * Close-threshold override (7 dB below the configured open threshold). It
+   * governs only the cap's 2 s silence re-arm; the gate itself lives in the
+   * worklet. Defaults to the fixed production constant.
+   */
+  readonly closeThresholdDbfs?: number;
   readonly onChange?: (
     previous: TransmitState,
     next: TransmitState,
@@ -98,6 +104,7 @@ export class TransmitMachine {
   private current: TransmitState;
   private readonly actions: TransmitActions;
   private readonly now: () => number;
+  private readonly closeThreshold: number;
   private readonly onChange: TransmitMachineOptions["onChange"];
 
   /** Manual mute latch; survives Suspended and is restored on reconnect. */
@@ -113,6 +120,8 @@ export class TransmitMachine {
   constructor(options: TransmitMachineOptions, initial: TransmitState = "Armed") {
     this.actions = options.actions;
     this.now = options.now ?? defaultNow;
+    this.closeThreshold =
+      options.closeThresholdDbfs ?? VAD_CLOSE_THRESHOLD_DBFS;
     this.onChange = options.onChange;
     this.current = initial;
     this.latched = initial === "ManualMuted";
@@ -245,7 +254,7 @@ export class TransmitMachine {
         if (this.capReached(at)) {
           this.capAt = at;
           this.belowCloseSince =
-            (event as VadTickEvent).rmsDb < VAD_CLOSE_THRESHOLD_DBFS ? at : null;
+            (event as VadTickEvent).rmsDb < this.closeThreshold ? at : null;
           return { to: "Capped", mute: true, cue: true };
         }
         return null;
@@ -274,7 +283,7 @@ export class TransmitMachine {
         if (this.capReached(at)) {
           this.capAt = at;
           this.belowCloseSince =
-            (event as VadTickEvent).rmsDb < VAD_CLOSE_THRESHOLD_DBFS ? at : null;
+            (event as VadTickEvent).rmsDb < this.closeThreshold ? at : null;
           return { to: "Capped", mute: true, cue: true };
         }
         // The worklet tick is the authoritative clock: timers are throttled in
@@ -303,7 +312,7 @@ export class TransmitMachine {
     switch (event.type) {
       case "vad:tick": {
         const rmsDb = (event as VadTickEvent).rmsDb;
-        if (rmsDb < VAD_CLOSE_THRESHOLD_DBFS) {
+        if (rmsDb < this.closeThreshold) {
           if (this.belowCloseSince === null) {
             this.belowCloseSince = at;
           }
