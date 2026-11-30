@@ -195,6 +195,110 @@ describe("FormField hint and error", () => {
   });
 });
 
+describe("FormField description states", () => {
+  const HINT = "Up to 40 characters";
+  const ERROR = "Enter a valid email";
+
+  /** The ids listed in `aria-describedby`, split on whitespace. */
+  function describedByIds(field: HTMLInputElement): string[] {
+    const listed = field.getAttribute("aria-describedby");
+    return listed === null ? [] : listed.split(/\s+/).filter((id) => id !== "");
+  }
+
+  /** Resolves every id `aria-describedby` names; `null` marks a dangling one. */
+  function describedElements(field: HTMLInputElement): Array<Element | null> {
+    return describedByIds(field).map((id) => document.getElementById(id));
+  }
+
+  /**
+   * Asserts the description contract for one state: `aria-describedby` lists
+   * exactly the message ids that exist (as `<id>-<suffix>`, in order), every one
+   * of them resolves to a rendered element, and nothing else is rendered.
+   */
+  function expectDescription(field: HTMLInputElement, suffixes: readonly string[]): void {
+    const expected = suffixes.map((suffix) => `${field.id}-${suffix}`);
+    expect(describedByIds(field)).toEqual(expected);
+    const elements = describedElements(field);
+    expect(elements).toHaveLength(expected.length);
+    for (const [index, element] of elements.entries()) {
+      expect(element, `aria-describedby id "${expected[index]}" is dangling`).not.toBeNull();
+      expect(element?.tagName).toBe("P");
+    }
+    // The message slot renders exactly the elements that are referenced.
+    expect(container.querySelectorAll("p")).toHaveLength(expected.length);
+  }
+
+  test("neither hint nor error: no description and no aria-invalid", async () => {
+    await mount(createElement(FormField, { label: "Room name", id: "room" }));
+
+    const field = input();
+    expect(field.hasAttribute("aria-describedby")).toBe(false);
+    expectDescription(field, []);
+    expect(field.hasAttribute("aria-invalid")).toBe(false);
+  });
+
+  test("hint only: aria-describedby is the hint and aria-invalid stays off", async () => {
+    await mount(
+      createElement(FormField, { label: "Room name", id: "room", hint: HINT }),
+    );
+
+    const field = input();
+    expectDescription(field, ["hint"]);
+    expect(describedElements(field)[0]?.textContent).toBe(HINT);
+    expect(field.hasAttribute("aria-invalid")).toBe(false);
+  });
+
+  test("error only: aria-describedby is the error and aria-invalid is set", async () => {
+    await mount(
+      createElement(FormField, { label: "Email", id: "email", error: ERROR }),
+    );
+
+    const field = input();
+    expectDescription(field, ["error"]);
+    expect(describedElements(field)[0]?.textContent).toBe(ERROR);
+    expect(field.getAttribute("aria-invalid")).toBe("true");
+  });
+
+  test("hint and error: the error takes over the slot, hint id is not referenced", async () => {
+    await mount(
+      createElement(FormField, { label: "Email", id: "email", hint: HINT, error: ERROR }),
+    );
+
+    const field = input();
+    // The hint is not rendered while an error is present, so its id must not be
+    // listed: `email-hint` would resolve to nothing.
+    expectDescription(field, ["error"]);
+    expect(document.getElementById("email-hint")).toBeNull();
+    expect(container.textContent).not.toContain(HINT);
+    expect(describedElements(field)[0]?.textContent).toBe(ERROR);
+    expect(field.getAttribute("aria-invalid")).toBe("true");
+  });
+
+  test("switching states keeps aria-describedby resolvable and aria-invalid in step", async () => {
+    await mount(
+      createElement(FormField, { label: "Email", id: "email", hint: HINT }),
+    );
+    expectDescription(input(), ["hint"]);
+    expect(input().hasAttribute("aria-invalid")).toBe(false);
+
+    await rerender(
+      createElement(FormField, { label: "Email", id: "email", hint: HINT, error: ERROR }),
+    );
+    expectDescription(input(), ["error"]);
+    expect(input().getAttribute("aria-invalid")).toBe("true");
+
+    await rerender(
+      createElement(FormField, { label: "Email", id: "email", hint: HINT }),
+    );
+    expectDescription(input(), ["hint"]);
+    expect(input().hasAttribute("aria-invalid")).toBe(false);
+
+    await rerender(createElement(FormField, { label: "Email", id: "email" }));
+    expectDescription(input(), []);
+    expect(input().hasAttribute("aria-invalid")).toBe(false);
+  });
+});
+
 describe("FormField pass-through", () => {
   test("forwards type, placeholder, value, disabled, testId and wrapper className", async () => {
     await mount(

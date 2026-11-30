@@ -1,8 +1,9 @@
-import { beforeAll, describe, expect, mock, test } from "bun:test";
-import * as realFs from "node:fs";
+import { beforeAll, describe, expect, test } from "bun:test";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { resolveConfig, type Plugin, type ResolvedConfig } from "vite";
 import { APP_LANG, PAGE_SURFACE } from "../src/theme/palette";
+import { createWebSandbox } from "./helpers/web-sandbox";
 
 /**
  * Theme metadata after #2847: there is no service worker and no PWA plugin, so
@@ -16,13 +17,16 @@ import { APP_LANG, PAGE_SURFACE } from "../src/theme/palette";
  *
  * The assertions drive the real vite config: its `transformIndexHtml` hook
  * produces the built index.html and its `buildStart` hook is the guard that the
- * real build runs, exercised here with a recording plugin context.
+ * real build runs, exercised here with a recording plugin context. The drift
+ * case imports a config from a sandboxed copy of the web app, so it can write a
+ * drifted manifest without touching the tracked one. Mocking `node:fs` here
+ * instead was a process-wide substitution that outlived the test and poisoned
+ * every file imported after it (`bun test` shares one process), which made the
+ * manifest assertions of `pwa-build` read a drifted file that does not exist.
  */
 
 const WEB_ROOT = join(import.meta.dir, "..");
 const MANIFEST_PATH = join(WEB_ROOT, "public", "manifest.webmanifest");
-/** Captured before any `mock.module("node:fs")` so test-side reads stay real. */
-const readFile = realFs.readFileSync;
 
 /** Plugin context the theme plugin uses: `error` fails the build. */
 interface GuardContext {
@@ -79,8 +83,8 @@ beforeAll(async () => {
     "build",
   );
 
-  template = readFile(join(WEB_ROOT, "index.html"), "utf8");
-  manifestSource = readFile(MANIFEST_PATH, "utf8");
+  template = readFileSync(join(WEB_ROOT, "index.html"), "utf8");
+  manifestSource = readFileSync(MANIFEST_PATH, "utf8");
   manifest = JSON.parse(manifestSource) as Record<string, unknown>;
 
   themePlugin = findThemePlugin(config.plugins);
@@ -174,23 +178,25 @@ describe("build-start manifest drift guard", () => {
   });
 
   test("fails the build when the static manifest drifts from the palette", async () => {
-    const drifted = {
-      lang: "en",
-      background_color: "#0f172a",
-      theme_color: "#0f172a",
-    };
-    mock.module("node:fs", () => ({
-      ...realFs,
-      readFileSync: ((path: string, options?: unknown) =>
-        String(path).endsWith("manifest.webmanifest")
-          ? JSON.stringify(drifted)
-          : (readFile as (file: string, encoding?: unknown) => unknown)(path, options)
-      ) as typeof realFs.readFileSync,
-    }));
+    const sandbox = createWebSandbox();
     try {
-      // A fresh config module instance, so its `node:fs` binding is the mocked
-      // one; the plugin code itself is the one the real build runs.
-      const specifier = "../vite.config?manifest-drift-guard";
+      const shipped = JSON.parse(readFileSync(sandbox.manifestPath, "utf8")) as {
+        lang: string;
+        background_color: string;
+        theme_color: string;
+      };
+      const drifted = {
+        ...shipped,
+        lang: "en",
+        background_color: "#0f172a",
+        theme_color: "#0f172a",
+      };
+      writeFileSync(sandbox.manifestPath, `${JSON.stringify(drifted, null, 2)}\n`);
+
+      // The config in the sandbox resolves its manifest path relative to
+      // itself, so the guard reads the drifted copy and the tracked file is
+      // never involved. The plugin code is the one the real build runs.
+      const specifier = `${join(sandbox.webRoot, "vite.config.ts")}?manifest-drift-guard`;
       const freshConfig = (await import(specifier)) as {
         default: { plugins?: ReadonlyArray<unknown> };
       };
@@ -201,8 +207,10 @@ describe("build-start manifest drift guard", () => {
       expect(messages[0]).toContain('"lang" is "en"');
       expect(messages[1]).toContain('"background_color" is "#0f172a"');
       expect(messages[2]).toContain('"theme_color" is "#0f172a"');
+      // The drift stayed in the sandbox.
+      expect(readFileSync(MANIFEST_PATH, "utf8")).toBe(manifestSource);
     } finally {
-      mock.restore();
+      sandbox.remove();
     }
   });
 });
