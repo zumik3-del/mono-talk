@@ -1,9 +1,12 @@
 <!doctype html>
-<html lang="ru">
+<!-- %APP_LANG% and %PAGE_SURFACE% are filled from src/theme/palette.ts by the
+     vite theme plugin, so the html lang, the theme-color meta tag and the web
+     app manifest cannot drift apart. -->
+<html lang="%APP_LANG%">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="theme-color" content="#0f172a" />
+    <meta name="theme-color" content="%PAGE_SURFACE%" />
     <meta name="description" content="Hands-free voice for group rides" />
     <link rel="apple-touch-icon" href="/icons/icon-192.png" />
     <title>Mono Talk</title>
