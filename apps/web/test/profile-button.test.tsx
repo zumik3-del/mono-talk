@@ -48,6 +48,20 @@ function me(isAdmin: boolean): MeResponse {
 const ADMIN = me(true);
 const RIDER = me(false);
 
+/** A rider whose identity would overflow the dialog if nothing truncated it. */
+function longRider(): MeResponse {
+  const who = me(false);
+  return {
+    ...who,
+    user: {
+      ...who.user,
+      name: "Maximiliana Wolfeschlegelsteinhausenbergerdorff the Third",
+      email:
+        "maximiliana.wolfeschlegelsteinhausenbergerdorff@example-very-long-domain.test",
+    },
+  };
+}
+
 let container: HTMLElement;
 let root: Root | null;
 let navigations: string[];
@@ -213,6 +227,84 @@ describe("ProfileButton trigger and dialog", () => {
     await open(ADMIN);
     expect(buttonByText("Admin")).toBeDefined();
     expect(navigations).toEqual([]);
+  });
+});
+
+/** The name/email/role row inside the profile dialog. */
+function identityRow(name: string): HTMLElement {
+  const nameParagraph = Array.from(dialog()?.querySelectorAll("p") ?? []).find(
+    (element) => element.textContent === name,
+  );
+  if (nameParagraph === undefined) {
+    throw new Error(`the dialog does not render ${name}`);
+  }
+  const row = nameParagraph.parentElement?.parentElement;
+  if (row === null || row === undefined) {
+    throw new Error("the identity row must wrap the name/email block");
+  }
+  return row;
+}
+
+function roleBadge(row: HTMLElement, text: string): HTMLSpanElement {
+  const badge = Array.from(row.querySelectorAll("span")).find(
+    (element) => element.textContent === text,
+  );
+  if (badge === undefined) {
+    throw new Error(`the identity row has no ${text} badge`);
+  }
+  return badge as HTMLSpanElement;
+}
+
+describe("ProfileDialog role badge layout (#2828)", () => {
+  test("the role badge is the rightmost element of the identity row", async () => {
+    await open(RIDER);
+
+    const row = identityRow("Mira Rider");
+    const badge = roleBadge(row, "Rider");
+
+    // The badge lives inside the same row as the avatar, name and email, not
+    // in its own block below them.
+    expect(badge.parentElement).toBe(row);
+    expect(row.textContent).toContain("rider@example.com");
+    expect(row.querySelectorAll("span")).toHaveLength(2);
+    // Rightmost: it is the last element child of that row.
+    expect(row.lastElementChild).toBe(badge);
+    expect(badge.className).toContain("ml-auto");
+    expect(badge.className).toContain("shrink-0");
+    // The text block yields width to the badge instead of pushing it out.
+    const textBlock = badge.previousElementSibling as HTMLElement;
+    expect(textBlock.className).toContain("min-w-0");
+    expect(textBlock.className).toContain("flex-1");
+    expect(textBlock.textContent).toContain("Mira Rider");
+    expect(
+      Array.from(textBlock.querySelectorAll("p")).every((element) =>
+        element.className.includes("truncate"),
+      ),
+    ).toBe(true);
+  });
+
+  test("a long name and email keep the badge inside the panel", async () => {
+    const who = longRider();
+    await open(who);
+
+    const row = identityRow(who.user.name);
+    const badge = roleBadge(row, "Rider");
+
+    // The badge is still the row's last child, still in the dialog, and the
+    // name/email block still truncates rather than widening the panel.
+    expect(row.lastElementChild).toBe(badge);
+    expect(row.contains(badge)).toBe(true);
+    expect(dialog()?.contains(badge)).toBe(true);
+    expect(badge.className).toContain("shrink-0");
+    const textBlock = badge.previousElementSibling as HTMLElement;
+    expect(textBlock.className).toContain("min-w-0");
+    expect(textBlock.className).toContain("flex-1");
+    expect(textBlock.textContent).toContain(who.user.email);
+    expect(
+      Array.from(textBlock.querySelectorAll("p")).every((element) =>
+        element.className.includes("truncate"),
+      ),
+    ).toBe(true);
   });
 });
 

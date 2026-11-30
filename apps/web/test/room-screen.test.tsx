@@ -416,6 +416,26 @@ describe("RoomScreen tap-to-join", () => {
     expect(onlySession().getSnapshot().phase).toBe("reconnecting");
     expect(headerRoomName()).toBe("Sunday ride");
   });
+
+  test("the in-call room name sits in a centred header row", async () => {
+    await render("room-1");
+    await settle();
+
+    const name = container.querySelector<HTMLElement>("main h2");
+    expect(name).not.toBeNull();
+    const row = name?.parentElement;
+    expect(row).not.toBeNull();
+    // The row is a full-width flex box that centres its only child; the
+    // pre-fix row was `justify-between` with a stale gap-3 spacer.
+    expect(row?.className).toContain("w-full");
+    expect(row?.className).toContain("justify-center");
+    expect(row?.className).not.toContain("justify-between");
+    expect(row?.children).toHaveLength(1);
+    expect(row?.firstElementChild).toBe(name);
+    // The name keeps its own truncation so a long room name cannot stretch it.
+    expect(name?.className).toContain("truncate");
+    expect(name?.className).toContain("min-w-0");
+  });
 });
 
 describe("in-call reload guard (#2824)", () => {
