@@ -28,21 +28,35 @@ export interface GoogleConfig {
 }
 
 /**
- * Test-only local login credentials.
+ * One test-only local login account.
  *
  * Both values come from the environment and are only honoured outside
- * production; they exist so a fresh deployment can be exercised in a browser
- * before Google OAuth is registered. The password is never logged or stored.
+ * production; the password is never logged or stored. A login only succeeds
+ * for the exact configured email, which must also be on the allowlist.
  */
-export interface DevLoginConfig {
-  /** Email of the local test account; must also be on the allowlist. */
+export interface DevLoginAccount {
   readonly email: string;
   readonly password: string;
+}
+
+/**
+ * Test-only local login credentials.
+ *
+ * Exists so a fresh deployment can be exercised in a browser before Google
+ * OAuth is registered. Either pair can be omitted; configuring the optional
+ * second account allows a real two-party call from two devices, because
+ * LiveKit identity is the user id.
+ */
+export interface DevLoginConfig {
+  /** Configured accounts; the primary pair first, then the optional second. */
+  readonly accounts: readonly DevLoginAccount[];
 }
 
 /** Env names for the test-only local login (deliberately not in CONFIG_KEYS). */
 export const DEV_LOGIN_EMAIL_KEY = "DEV_LOGIN_EMAIL";
 export const DEV_LOGIN_PASSWORD_KEY = "DEV_LOGIN_PASSWORD";
+export const DEV_LOGIN_SECOND_EMAIL_KEY = "DEV_LOGIN_SECOND_EMAIL";
+export const DEV_LOGIN_SECOND_PASSWORD_KEY = "DEV_LOGIN_SECOND_PASSWORD";
 
 export interface ApiConfig {
   readonly host: string;
@@ -229,23 +243,28 @@ function readGoogleConfig(env: Environment): GoogleConfig {
   return { clientId, clientSecret };
 }
 
-function readDevLoginConfig(env: Environment): DevLoginConfig | null {
-  const email = readString(env, DEV_LOGIN_EMAIL_KEY);
-  const password = readString(env, DEV_LOGIN_PASSWORD_KEY);
+function readDevLoginPair(
+  env: Environment,
+  emailKey: string,
+  passwordKey: string,
+): DevLoginAccount | null {
+  const email = readString(env, emailKey);
+  const password = readString(env, passwordKey);
 
   // Test-only credentials must never be present in a production process:
-  // refuse to start instead of silently ignoring or exposing them.
+  // refuse to start instead of silently ignoring or exposing them. Checked per
+  // pair so the second pair is refused even when the first one is unset.
   if (isProduction(env) && (email !== null || password !== null)) {
     throw new ConfigError(
-      DEV_LOGIN_EMAIL_KEY,
-      `${DEV_LOGIN_EMAIL_KEY} and ${DEV_LOGIN_PASSWORD_KEY} must not be set when ${CONFIG_KEYS.nodeEnv}=production`,
+      emailKey,
+      `${emailKey} and ${passwordKey} must not be set when ${CONFIG_KEYS.nodeEnv}=production`,
     );
   }
 
   if ((email === null) !== (password === null)) {
     throw new ConfigError(
-      DEV_LOGIN_EMAIL_KEY,
-      `${DEV_LOGIN_EMAIL_KEY} and ${DEV_LOGIN_PASSWORD_KEY} must be set together`,
+      emailKey,
+      `${emailKey} and ${passwordKey} must be set together`,
     );
   }
 
@@ -254,6 +273,28 @@ function readDevLoginConfig(env: Environment): DevLoginConfig | null {
   }
 
   return { email, password };
+}
+
+function readDevLoginConfig(env: Environment): DevLoginConfig | null {
+  const primary = readDevLoginPair(
+    env,
+    DEV_LOGIN_EMAIL_KEY,
+    DEV_LOGIN_PASSWORD_KEY,
+  );
+  const second = readDevLoginPair(
+    env,
+    DEV_LOGIN_SECOND_EMAIL_KEY,
+    DEV_LOGIN_SECOND_PASSWORD_KEY,
+  );
+
+  const accounts = [primary, second].filter(
+    (account): account is DevLoginAccount => account !== null,
+  );
+  if (accounts.length === 0) {
+    return null;
+  }
+
+  return { accounts };
 }
 
 function readLiveKitConfig(env: Environment): LiveKitConfig {
@@ -300,7 +341,14 @@ export function loadConfig(env: Environment = process.env): ApiConfig {
     appOrigin: readAppOrigin(env),
     sessionIpSalt: readSessionIpSalt(env),
     google: Object.freeze(readGoogleConfig(env)),
-    devLogin: devLogin === null ? null : Object.freeze(devLogin),
+    devLogin:
+      devLogin === null
+        ? null
+        : Object.freeze({
+            accounts: Object.freeze(
+              devLogin.accounts.map((account) => Object.freeze(account)),
+            ),
+          }),
     livekit: Object.freeze(readLiveKitConfig(env)),
   });
 }

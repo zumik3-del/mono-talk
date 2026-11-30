@@ -515,13 +515,26 @@ export function authRoutes(deps: AuthRoutesDependencies) {
             throw new ApiError("NOT_FOUND");
           }
 
-          // Check the shared password before the allowlist so a wrong password
-          // never tells an anonymous caller whether an email is allowed.
-          if (!secureEquals(body.password, devLogin.password)) {
+          const email = normalizeEmail(body.email);
+          // The submitted email must match a configured account exactly and use
+          // that account's password. Every configured password is compared
+          // (constant time, no early exit) before the decision, so a
+          // non-configured email costs the same as a wrong password and returns
+          // the same 401 body: the route never reveals whether an email is
+          // configured, allowlisted or neither. Keeping this gate before
+          // completeLogin also stops a stray allowlisted address from minting a
+          // `dev:<email>` user row that would pre-empt that person's first
+          // Google login with email_conflict.
+          const passwordMatches = devLogin.accounts.map((account) =>
+            secureEquals(body.password, account.password),
+          );
+          const accountIndex = devLogin.accounts.findIndex(
+            (account) => normalizeEmail(account.email) === email,
+          );
+          if (accountIndex < 0 || passwordMatches[accountIndex] !== true) {
             throw new ApiError("UNAUTHENTICATED");
           }
 
-          const email = normalizeEmail(body.email);
           const now = clock.now();
           const outcome = completeLogin(
             db,

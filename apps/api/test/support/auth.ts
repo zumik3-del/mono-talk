@@ -114,10 +114,17 @@ export interface HarnessLiveKitEnv {
   readonly apiSecret?: string;
 }
 
-/** Opt-in `DEV_LOGIN_EMAIL`/`DEV_LOGIN_PASSWORD` values for the test-only login. */
+/**
+ * Opt-in `DEV_LOGIN_EMAIL`/`DEV_LOGIN_PASSWORD` values for the test-only login.
+ * `second` additionally sets `DEV_LOGIN_SECOND_EMAIL`/`DEV_LOGIN_SECOND_PASSWORD`.
+ */
 export interface HarnessDevLoginEnv {
-  readonly email: string;
-  readonly password: string;
+  readonly email?: string;
+  readonly password?: string;
+  readonly second?: {
+    readonly email: string;
+    readonly password: string;
+  };
 }
 
 /** Opt-in Google OAuth credentials; `null` leaves `GOOGLE_*` unset. */
@@ -149,9 +156,10 @@ export interface HarnessOptions {
    */
   readonly googleEnv?: HarnessGoogleEnv | null;
   /**
-   * Opt-in test-only local login (`DEV_LOGIN_EMAIL`/`DEV_LOGIN_PASSWORD`).
-   * Omitted (the default) leaves the feature disabled, exactly like production
-   * without those variables; process.env is never touched.
+   * Opt-in test-only local login (`DEV_LOGIN_EMAIL`/`DEV_LOGIN_PASSWORD`, plus
+   * the optional `DEV_LOGIN_SECOND_*` pair). Omitted (the default) leaves the
+   * feature disabled, exactly like production without those variables;
+   * process.env is never touched.
    */
   readonly devLogin?: HarnessDevLoginEnv | null;
   /** Exact paths that skip the global CSRF Origin check. */
@@ -190,8 +198,18 @@ export function createHarness(options: HarnessOptions = {}): Harness {
     ...(devLoginEnv === null
       ? {}
       : {
-          DEV_LOGIN_EMAIL: devLoginEnv.email,
-          DEV_LOGIN_PASSWORD: devLoginEnv.password,
+          ...(devLoginEnv.email === undefined
+            ? {}
+            : { DEV_LOGIN_EMAIL: devLoginEnv.email }),
+          ...(devLoginEnv.password === undefined
+            ? {}
+            : { DEV_LOGIN_PASSWORD: devLoginEnv.password }),
+          ...(devLoginEnv.second === undefined
+            ? {}
+            : {
+                DEV_LOGIN_SECOND_EMAIL: devLoginEnv.second.email,
+                DEV_LOGIN_SECOND_PASSWORD: devLoginEnv.second.password,
+              }),
         }),
     ...(livekitEnv.url === undefined ? {} : { LIVEKIT_URL: livekitEnv.url }),
     ...(livekitEnv.apiKey === undefined
@@ -393,6 +411,9 @@ export async function finishLogin(
 /** Default credentials for the test-only local login. */
 export const DEV_LOGIN_EMAIL = "dev@example.com";
 export const DEV_LOGIN_PASSWORD = "dev-password-1";
+/** Optional second test-only local login account (two-device calls). */
+export const DEV_LOGIN_SECOND_EMAIL = "dev2@example.com";
+export const DEV_LOGIN_SECOND_PASSWORD = "dev-password-2";
 
 export interface DevLoginOptions {
   email?: string;

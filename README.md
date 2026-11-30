@@ -87,14 +87,25 @@ Environment variables are read by the API (names exported from
 | `LIVEKIT_API_SECRET` | - | LiveKit secret (32+ chars in production) |
 | `DEV_LOGIN_EMAIL` | - | Test-only local login email; non-production, set with the password |
 | `DEV_LOGIN_PASSWORD` | - | Test-only local login password; non-production, set with the email |
+| `DEV_LOGIN_SECOND_EMAIL` | - | Optional second test-only login email; non-production, set with its password |
+| `DEV_LOGIN_SECOND_PASSWORD` | - | Optional second test-only login password; non-production, set with its email |
 
 `DEV_LOGIN_EMAIL` / `DEV_LOGIN_PASSWORD` enable a local email/password login
 (`POST /auth/dev-login`) so a fresh deployment can be tested in a browser before
-Google OAuth is configured. Set both or neither; the API refuses to start when
-either is present with `NODE_ENV=production`. The email must also be on the
+Google OAuth is configured. Each pair is exact: a login succeeds only for the
+configured email (matched after the normal trim/lowercase normalisation) with
+that pair's password, so the shared password does not mint a user for any other
+address. Set both variables of a pair or neither; the API refuses to start when
+either is present with `NODE_ENV=production`. Each email must also be on the
 allowlist (use `ADMIN_EMAIL`, which is bootstrapped at start, or add it through
 the admin screen), and the login uses the normal session, CSRF and rate-limit
 paths.
+
+`DEV_LOGIN_SECOND_EMAIL` / `DEV_LOGIN_SECOND_PASSWORD` add an optional second
+account under the same rules. It exists for two-device testing: LiveKit identity
+is the user id, so a real two-party call needs two distinct users. Omit it for
+the single-account case; `GET /auth/methods` reports `local: true` when any pair
+is configured.
 
 Compose-level variables live in `.env` (see `.env.example`): `NODE_ENV`,
 `HTTP_PORT`, `MONO_TALK_TAG`, `LOG_LEVEL`, `LIVEKIT_URL`, `LIVEKIT_API_KEY`,
