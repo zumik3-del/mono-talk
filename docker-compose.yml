@@ -4,13 +4,16 @@ name: mono-talk
 # LiveKit is part of the stack: the API creates rooms and mints join tokens,
 # nginx proxies the browser signalling endpoint at /rtc, and LiveKit delivers
 # room webhooks to https://<APP_ORIGIN>/api/livekit/webhook.
+#
+# api and web are pulled from GHCR; the VPS never builds. Set MONO_TALK_TAG to
+# the tag CI published for a commit (`sha-<commit>`) or to `latest`, and
+# MONO_TALK_IMAGE_PREFIX if the images live under a different owner
+# (default: ghcr.io/zumik3-del). For local development use the build overlay:
+#   docker compose -f docker-compose.yml -f docker-compose.build.yml up --build
 
 services:
   api:
-    build:
-      context: .
-      dockerfile: apps/api/Dockerfile
-    image: mono-talk-api:${MONO_TALK_TAG:-latest}
+    image: ${MONO_TALK_IMAGE_PREFIX:-ghcr.io/zumik3-del}/mono-talk-api:${MONO_TALK_TAG:-latest}
     restart: unless-stopped
     environment:
       # Both containers read the same switch, so the API and LiveKit cannot end
@@ -63,10 +66,7 @@ services:
         max-file: "3"
 
   web:
-    build:
-      context: .
-      dockerfile: apps/web/Dockerfile
-    image: mono-talk-web:${MONO_TALK_TAG:-latest}
+    image: ${MONO_TALK_IMAGE_PREFIX:-ghcr.io/zumik3-del}/mono-talk-web:${MONO_TALK_TAG:-latest}
     restart: unless-stopped
     depends_on:
       # nginx resolves the livekit upstream at start-up.

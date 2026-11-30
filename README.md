@@ -15,7 +15,7 @@ topology - with no voice features yet.
 | Docker Compose: api, web/nginx, livekit; healthchecks and memory limits | done |
 | nginx HTTP server + commented `stream`/`ssl_preread` block for TURN on 443 | prepared |
 | Google OAuth, sessions, rooms, LiveKit tokens, client audio | **not implemented** (typed stubs + TODOs) |
-| Image registry publishing for the deploy workflow | **not implemented** |
+| Image publishing to GHCR (`sha-<commit>` + `latest` tags), registry pull on deploy | done |
 
 ## Stack
 
@@ -38,7 +38,8 @@ apps/api/          Elysia API, config, Drizzle schema + migrations, Dockerfile
 apps/web/          React PWA, nginx config, Dockerfile
 packages/shared/   Shared TypeScript types (API responses, config keys)
 deploy/livekit/    livekit.yaml template + entrypoint that renders it at start
-.github/workflows/ ci.yml (checks), deploy.yml (manual deploy)
+docker-compose.yml base stack (GHCR images, no build context) + build overlay
+.github/workflows/ ci.yml (checks, image publish), deploy.yml (manual deploy)
 ```
 
 ## Requirements
@@ -99,16 +100,38 @@ the container also refuses a secret shorter than 32 characters), so replace them
 
 ## Docker Compose
 
-```sh
-cp .env.example .env
-docker compose up --build
-```
+The base `docker-compose.yml` pulls prebuilt images from GHCR and carries **no
+build context**: the VPS pulls, it never builds.
 
 | Service | Image | Ports | Memory limit |
 | --- | --- | --- | --- |
-| `web` | nginx + static PWA | `${HTTP_PORT:-80}` -> 80 | 64M |
-| `api` | Bun bundle | internal 3000 | 150M |
+| `web` | `ghcr.io/zumik3-del/mono-talk-web:${MONO_TALK_TAG}` | `${HTTP_PORT:-80}` -> 80 | 64M |
+| `api` | `ghcr.io/zumik3-del/mono-talk-api:${MONO_TALK_TAG}` | internal 3000 | 150M |
 | `livekit` | `livekit/livekit-server:v1.13.11` | 7881/tcp, 7882/udp (7880 internal only) | 350M |
+
+`MONO_TALK_TAG` selects the image tag (default `latest`).
+`MONO_TALK_IMAGE_PREFIX` (default `ghcr.io/zumik3-del`) changes the owner.
+
+**Local development** builds from this checkout through the overlay:
+
+```sh
+cp .env.example .env
+docker compose -f docker-compose.yml -f docker-compose.build.yml up --build
+```
+
+`docker-compose.build.yml` adds the `apps/api` and `apps/web` build contexts and
+retags the results as `mono-talk-api:${MONO_TALK_TAG}` /
+`mono-talk-web:${MONO_TALK_TAG}`, so a local build never shadows a pulled GHCR
+image. It is not an automatic `docker-compose.override.yml` on purpose: a
+production host must never start building because the file is in the checkout.
+
+**Server** (pull-only):
+
+```sh
+cp .env.example .env   # real secrets; MONO_TALK_TAG=sha-<commit> or latest
+docker compose pull
+docker compose up -d
+```
 
 - `web` serves the PWA, proxies `/api/` to `api:3000` and proxies `/rtc` (the
   LiveKit signalling WebSocket) to `livekit:7880` over the compose network.
@@ -132,24 +155,51 @@ docker compose up --build
 - All services have healthchecks and restart policies.
 
 To run the whole stack locally with the development credentials, copy
-`.env.example` to `.env` and set `NODE_ENV=development` there (or run
-`NODE_ENV=development docker compose up --build`); that is the only
-configuration in which `devkey` / `secret` start. Without Docker, `bun run dev`
-runs the API and Vite directly and never needs LiveKit or `NODE_ENV`.
+`.env.example` to `.env`, set `NODE_ENV=development` and use the overlay
+command above; that is the only configuration in which `devkey` / `secret`
+start. Without Docker, `bun run dev` runs the API and Vite directly and never
+needs LiveKit or `NODE_ENV`.
+
+### Publishing images (CI)
+
+`.github/workflows/ci.yml` has an `images` job that runs only on a push to
+`main` or a `v*` tag, after the checks pass. It builds `linux/amd64` images for
+`apps/api` and `apps/web` with Buildx (layer cache in the Actions cache) and
+pushes them with the workflow `GITHUB_TOKEN` (job permission `packages: write`,
+no PAT needed for publishing):
+
+| Image | Tags |
+| --- | --- |
+| `ghcr.io/<owner>/mono-talk-api` | `sha-<full commit sha>`, `latest`, and `1.2.3` for a `v1.2.3` tag |
+| `ghcr.io/<owner>/mono-talk-web` | `sha-<full commit sha>`, `latest`, and `1.2.3` for a `v1.2.3` tag |
+
+`<owner>` is the repository owner at build time; the compose default is
+`ghcr.io/zumik3-del`. The same workflow runs `docker compose config` against
+`.env.example` to prove the compose file interpolates, references the GHCR
+images and carries no build context.
+
+New GHCR packages are private by default. Either make the two packages public
+in the package settings, or give the host `read:packages` credentials (see
+below).
 
 ## Deployment prerequisites
 
 1. VPS with 1 vCPU / 1 GB, Docker Engine + Compose v2 installed.
 2. The repository checkout on the VPS (e.g. `/opt/mono-talk`), with a `.env`
    containing real secrets, and the `deploy/livekit/` files present (they are
-   bind-mounted into the livekit container).
-3. DNS for the app domain, ports 80 open; 443 (TLS + TURN) and 7881/tcp +
+   bind-mounted into the livekit container). The checkout supplies the compose
+   file only - images come from GHCR. The workflow does not update that
+   checkout, so it must already contain the compose file naming the GHCR
+   images; an outdated one fails at pull instead of starting the old names.
+3. A GHCR credential with `read:packages` on the host if the packages are
+   private: `printf '%s' "$TOKEN" | docker login ghcr.io -u <user>
+   --password-stdin` (the deploy workflow does this itself from the
+   `GHCR_PULL_USER` / `GHCR_PULL_TOKEN` secrets; a manual login survives for
+   `docker compose pull` run by hand).
+4. DNS for the app domain, ports 80 open; 443 (TLS + TURN) and 7881/tcp +
    7882/udp are needed before voice works - see the commented nginx `stream`
    block. Those are the only ports the stack publishes; 7880 (signalling) is
    never reachable from outside the compose network.
-4. **Image publishing is not implemented yet.** `deploy.yml` runs
-   `docker compose pull`, which needs `mono-talk-api`/`mono-talk-web` in a
-   registry; until then build on the VPS with `docker compose up -d --build`.
 
 GitHub Actions secrets for the deploy workflow (manual `workflow_dispatch`):
 
@@ -159,8 +209,22 @@ GitHub Actions secrets for the deploy workflow (manual `workflow_dispatch`):
 | `DEPLOY_USER` | SSH user with Docker access |
 | `DEPLOY_SSH_KEY` | Private key for that user |
 | `DEPLOY_PATH` | Directory containing `docker-compose.yml` |
+| `GHCR_PULL_USER` | GitHub user that owns the token below |
+| `GHCR_PULL_TOKEN` | Classic PAT with `read:packages` (nothing else) for pulling the private images |
+
+The deploy logs the host into `ghcr.io` (the token is fed on stdin, never in
+argv), pulls `api` and `web` for the requested tag and verifies both images are
+present before `docker compose up -d`; a failed pull stops the run with the
+old containers still serving.
 
 `workflow_dispatch` input `image_tag` selects the `MONO_TALK_TAG` to deploy.
+Deploy `latest` for routine releases, or a `sha-<commit>` tag for a pinned
+build.
+
+**Rollback:** re-run the Deploy workflow with the previous `sha-<commit>` tag.
+The sha tag is immutable, the VPS only pulls, and
+`docker compose up -d --remove-orphans` replaces the containers from that
+image. Nothing has to be rebuilt or checked out.
 
 ## Notes
 
