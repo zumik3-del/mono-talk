@@ -17,5 +17,8 @@
     "typecheck": "bun run --filter '*' typecheck",
     "test": "bun test",
     "migrate": "bun run --cwd apps/api migrate"
+  },
+  "devDependencies": {
+    "@happy-dom/global-registrator": "^21.0.4"
   }
 }

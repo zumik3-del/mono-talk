@@ -48,4 +48,45 @@ describe("production config guards", () => {
       loadConfig(productionEnv({ SESSION_IP_SALT: "mono-talk-dev-salt" })),
     ).toThrow(ConfigError);
   });
+
+  test("refuses DEV_LOGIN_* when NODE_ENV=production, even with all other keys set", () => {
+    const overridesList: Array<Record<string, string>> = [
+      {
+        DEV_LOGIN_EMAIL: "dev@example.com",
+        DEV_LOGIN_PASSWORD: "dev-password",
+      },
+      { DEV_LOGIN_EMAIL: "dev@example.com" },
+      { DEV_LOGIN_PASSWORD: "dev-password" },
+    ];
+    for (const overrides of overridesList) {
+      expect(() => loadConfig(productionEnv(overrides))).toThrow(ConfigError);
+    }
+    // The untouched production environment still loads.
+    expect(loadConfig(productionEnv()).devLogin).toBeNull();
+  });
+});
+
+describe("DEV_LOGIN_* outside production", () => {
+  test("is disabled when both variables are unset", () => {
+    expect(loadConfig({ NODE_ENV: "test" }).devLogin).toBeNull();
+  });
+
+  test("is enabled when both variables are set", () => {
+    expect(
+      loadConfig({
+        NODE_ENV: "test",
+        DEV_LOGIN_EMAIL: "dev@example.com",
+        DEV_LOGIN_PASSWORD: "dev-password",
+      }).devLogin,
+    ).toEqual({ email: "dev@example.com", password: "dev-password" });
+  });
+
+  test("refuses a half-configured pair", () => {
+    expect(() =>
+      loadConfig({ NODE_ENV: "test", DEV_LOGIN_EMAIL: "dev@example.com" }),
+    ).toThrow(ConfigError);
+    expect(() =>
+      loadConfig({ NODE_ENV: "test", DEV_LOGIN_PASSWORD: "dev-password" }),
+    ).toThrow(ConfigError);
+  });
 });
