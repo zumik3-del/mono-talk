@@ -3,6 +3,7 @@ import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { act, createElement, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { MeResponse, RoomSummary } from "@mono-talk/shared";
+import { ApiRequestError } from "../src/api/client";
 
 /**
  * The room list after #2821/#2825: the whole card is the only entry point, the
@@ -12,10 +13,20 @@ import type { MeResponse, RoomSummary } from "@mono-talk/shared";
  */
 
 /** Mutable per-test answer for the mocked `/rooms` client module. */
-const state: { rooms: RoomSummary[] } = { rooms: [] };
+const state: { rooms: RoomSummary[]; error: unknown; fetchCalls: number } = {
+  rooms: [],
+  error: null,
+  fetchCalls: 0,
+};
 
 mock.module("../src/api/rooms", () => ({
-  fetchRooms: (): Promise<RoomSummary[]> => Promise.resolve(state.rooms),
+  fetchRooms: (): Promise<RoomSummary[]> => {
+    state.fetchCalls += 1;
+    if (state.error !== null) {
+      return Promise.reject(state.error);
+    }
+    return Promise.resolve(state.rooms);
+  },
   createRoom: (): Promise<never> =>
     Promise.reject(new Error("createRoom must not be called")),
   fetchRoom: (): Promise<never> =>
@@ -80,6 +91,8 @@ let logouts: number;
 
 beforeEach(() => {
   state.rooms = [room()];
+  state.error = null;
+  state.fetchCalls = 0;
   navigations = [];
   logouts = 0;
   globalThis.localStorage.setItem("mono-talk.locale", "en");
@@ -229,6 +242,73 @@ describe("RoomsScreen card entry", () => {
 
     expect(container.querySelector('[data-testid="profile-button"]')).not.toBeNull();
     expect(logouts).toBe(0);
+  });
+});
+
+describe("RoomsScreen load error (#2842)", () => {
+  function errorButton(label: string): HTMLButtonElement | null {
+    return (
+      [...container.querySelectorAll<HTMLButtonElement>("button")].find(
+        (button) => button.textContent === label,
+      ) ?? null
+    );
+  }
+
+  test("a 401 from the room lookup offers a fresh sign-in instead of Retry", async () => {
+    state.error = new ApiRequestError("unauthenticated", 401, null);
+    await render();
+
+    expect(container.textContent).toContain("Could not load the rooms.");
+    expect(container.textContent).toContain(
+      "Your session ended. Sign in again.",
+    );
+
+    const relogin = container.querySelector<HTMLButtonElement>(
+      '[data-testid="rooms-relogin"]',
+    );
+    expect(relogin).not.toBeNull();
+    expect(relogin?.textContent).toBe("Back to sign in");
+    // Retrying the same rejected cookie cannot help.
+    expect(errorButton("Retry")).toBeNull();
+    expect(state.fetchCalls).toBe(1);
+
+    await click(relogin as HTMLButtonElement);
+    expect(logouts).toBe(1);
+  });
+
+  test("a 403 from the room lookup also takes the re-login path", async () => {
+    state.error = new ApiRequestError("not allowed", 403, "NOT_ALLOWED");
+    await render();
+
+    expect(container.textContent).toContain(
+      "Your session ended. Sign in again.",
+    );
+    expect(
+      container.querySelector('[data-testid="rooms-relogin"]'),
+    ).not.toBeNull();
+    expect(errorButton("Retry")).toBeNull();
+    expect(logouts).toBe(0);
+  });
+
+  test("a non-auth failure keeps the Retry button and reloads the list", async () => {
+    state.error = new Error("network down");
+    await render();
+
+    expect(container.textContent).toContain("Could not load the rooms.");
+    expect(
+      container.querySelector('[data-testid="rooms-relogin"]'),
+    ).toBeNull();
+    const retry = errorButton("Retry");
+    expect(retry).not.toBeNull();
+    expect(state.fetchCalls).toBe(1);
+
+    state.error = null;
+    state.rooms = [room()];
+    await click(retry as HTMLButtonElement);
+
+    expect(state.fetchCalls).toBe(2);
+    expect(card("room-1")).not.toBeNull();
+    expect(container.textContent).not.toContain("Could not load the rooms.");
   });
 });
 
