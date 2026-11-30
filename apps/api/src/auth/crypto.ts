@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 
 /** Opaque cookie token: 32 random bytes, base64url encoded (design §6.4, I4). */
 export function randomToken(byteLength = 32): string {
@@ -8,6 +8,19 @@ export function randomToken(byteLength = 32): string {
 /** SHA-256 hex digest; used for session ids and hashed emails/IPs. */
 export function sha256Hex(value: string): string {
   return createHash("sha256").update(value).digest("hex");
+}
+
+/**
+ * Compares two secrets in constant time.
+ *
+ * Both values are hashed to a fixed 32-byte digest first, so the comparison
+ * neither leaks the length through an early return nor throws on a length
+ * mismatch (which `timingSafeEqual` does for raw buffers).
+ */
+export function secureEquals(a: string, b: string): boolean {
+  const digest = (value: string): Buffer =>
+    createHash("sha256").update(value, "utf8").digest();
+  return timingSafeEqual(digest(a), digest(b));
 }
 
 /** PKCE S256 code challenge for a verifier (design §6.1). */

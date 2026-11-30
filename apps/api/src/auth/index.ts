@@ -31,7 +31,7 @@ import {
   readCookie,
   serializeCookie,
 } from "./cookies";
-import { pkceChallenge, randomToken } from "./crypto";
+import { pkceChallenge, randomToken, secureEquals } from "./crypto";
 import {
   createGoogleIdTokenVerifier,
   createGoogleOAuthClient,
@@ -98,6 +98,21 @@ const AddAllowlistBody = Type.Object(
   },
   { additionalProperties: false },
 );
+
+/** Body of `POST /auth/dev-login` (test-only local login). */
+const DevLoginBody = Type.Object(
+  {
+    email: Type.String({ minLength: 3, maxLength: 320 }),
+    password: Type.String({ minLength: 1, maxLength: 1024 }),
+  },
+  { additionalProperties: false },
+);
+
+/** Response of `GET /auth/methods`; tells the login page which forms to render. */
+export interface AuthMethodsResponse {
+  readonly google: boolean;
+  readonly local: boolean;
+}
 
 /**
  * Resolve the peer address used for IP rate limits (design §11.2).
@@ -195,6 +210,12 @@ function requireAllowlistEntry(
   };
 }
 
+/** Display name for a dev-login user: the email local part. */
+function devLoginName(email: string): string {
+  const at = email.indexOf("@");
+  return at > 0 ? email.slice(0, at) : email;
+}
+
 /**
  * Auth, session and admin routes (design §5.2, §6, §11.2).
  *
@@ -253,6 +274,16 @@ export function authRoutes(deps: AuthRoutesDependencies) {
           },
         },
       })
+      // --- Login methods ---------------------------------------------------
+      // Public capability probe: the login page renders a form only for a
+      // method this deployment can actually complete.
+      .get(
+        "/auth/methods",
+        (): AuthMethodsResponse => ({
+          google: config.google.clientId !== null,
+          local: config.devLogin !== null,
+        }),
+      )
       // --- OAuth -----------------------------------------------------------
       .get(
         "/auth/google/start",
@@ -462,6 +493,107 @@ export function authRoutes(deps: AuthRoutesDependencies) {
             set.headers[REQUEST_ID_HEADER],
           );
         },
+      )
+      // --- Local test login (non-production only) --------------------------
+      .post(
+        "/auth/dev-login",
+        ({ body, request, set }) => {
+          // Same `api` bucket as authenticated traffic, keyed by the trusted
+          // client address because this route has no session yet.
+          enforceRateLimit(
+            limiter,
+            "api",
+            clientIp(request),
+            RATE_LIMITS.api,
+            set.headers,
+          );
+
+          const devLogin = config.devLogin;
+          if (devLogin === null) {
+            // The feature is off; do not reveal whether the credentials are
+            // missing or merely forbidden in production.
+            throw new ApiError("NOT_FOUND");
+          }
+
+          const email = normalizeEmail(body.email);
+          // The submitted email must match a configured account exactly and use
+          // that account's password. Every configured password is compared
+          // (constant time, no early exit) before the decision, so a
+          // non-configured email costs the same as a wrong password and returns
+          // the same 401 body: the route never reveals whether an email is
+          // configured, allowlisted or neither. Keeping this gate before
+          // completeLogin also stops a stray allowlisted address from minting a
+          // `dev:<email>` user row that would pre-empt that person's first
+          // Google login with email_conflict.
+          const passwordMatches = devLogin.accounts.map((account) =>
+            secureEquals(body.password, account.password),
+          );
+          const accountIndex = devLogin.accounts.findIndex(
+            (account) => normalizeEmail(account.email) === email,
+          );
+          if (accountIndex < 0 || passwordMatches[accountIndex] !== true) {
+            throw new ApiError("UNAUTHENTICATED");
+          }
+
+          const now = clock.now();
+          const outcome = completeLogin(
+            db,
+            config,
+            {
+              // Synthetic sub keeps a dev user distinct from a real Google
+              // account with the same email (the takeover guard still applies).
+              sub: `dev:${email}`,
+              email,
+              emailVerified: true,
+              name: devLoginName(email),
+              pictureUrl: null,
+            },
+            now,
+          );
+
+          if (outcome.kind !== "ok") {
+            const emailHash = sessionService.hashEmail(email);
+            writeAudit(db, {
+              actorUserId: null,
+              action: "auth.denied",
+              targetType: "email",
+              targetId: emailHash,
+              meta: { reason: "not_allowed", method: "dev_login" },
+              now,
+            });
+            logger.info("auth.denied", {
+              emailHash,
+              reason: "not_allowed",
+              method: "dev_login",
+            });
+            throw new ApiError("NOT_ALLOWED");
+          }
+
+          const ipHash = sessionService.hashIp(clientIp(request));
+          const { token, session } = sessionService.create(
+            outcome.user.id,
+            request.headers.get("user-agent"),
+            ipHash,
+          );
+
+          writeAudit(db, {
+            actorUserId: outcome.user.id,
+            action: "auth.dev_login",
+            targetType: "user",
+            targetId: outcome.user.id,
+            // Never store the password, a password hash or the raw email.
+            meta: null,
+            now,
+          });
+          logger.info("auth.dev_login", { userId: outcome.user.id });
+
+          return emptyResponse(
+            204,
+            [sessionService.cookie(token, session)],
+            set.headers[REQUEST_ID_HEADER],
+          );
+        },
+        { body: DevLoginBody },
       )
       // --- Session ---------------------------------------------------------
       .post(

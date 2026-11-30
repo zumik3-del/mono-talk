@@ -114,6 +114,25 @@ export interface HarnessLiveKitEnv {
   readonly apiSecret?: string;
 }
 
+/**
+ * Opt-in `DEV_LOGIN_EMAIL`/`DEV_LOGIN_PASSWORD` values for the test-only login.
+ * `second` additionally sets `DEV_LOGIN_SECOND_EMAIL`/`DEV_LOGIN_SECOND_PASSWORD`.
+ */
+export interface HarnessDevLoginEnv {
+  readonly email?: string;
+  readonly password?: string;
+  readonly second?: {
+    readonly email: string;
+    readonly password: string;
+  };
+}
+
+/** Opt-in Google OAuth credentials; `null` leaves `GOOGLE_*` unset. */
+export interface HarnessGoogleEnv {
+  readonly clientId: string;
+  readonly clientSecret: string;
+}
+
 export interface HarnessOptions {
   readonly adminEmail?: string;
   readonly appOrigin?: string;
@@ -131,6 +150,18 @@ export interface HarnessOptions {
   readonly useRealRevocation?: boolean;
   /** LiveKit credentials for `config.livekit` (token adapter, guard tests). */
   readonly livekitEnv?: HarnessLiveKitEnv;
+  /**
+   * Google OAuth credentials for `config.google`; defaults to the test client
+   * pair and `null` leaves both `GOOGLE_*` variables unset.
+   */
+  readonly googleEnv?: HarnessGoogleEnv | null;
+  /**
+   * Opt-in test-only local login (`DEV_LOGIN_EMAIL`/`DEV_LOGIN_PASSWORD`, plus
+   * the optional `DEV_LOGIN_SECOND_*` pair). Omitted (the default) leaves the
+   * feature disabled, exactly like production without those variables;
+   * process.env is never touched.
+   */
+  readonly devLogin?: HarnessDevLoginEnv | null;
   /** Exact paths that skip the global CSRF Origin check. */
   readonly csrfExemptPaths?: readonly string[];
   /**
@@ -145,13 +176,41 @@ export function createHarness(options: HarnessOptions = {}): Harness {
   const adminEmail = options.adminEmail ?? ADMIN_EMAIL;
   const appOrigin = options.appOrigin ?? APP_ORIGIN;
   const livekitEnv = options.livekitEnv ?? {};
+  const googleEnv =
+    options.googleEnv === null
+      ? null
+      : options.googleEnv ?? {
+          clientId: "test-client",
+          clientSecret: "test-secret",
+        };
+  const devLoginEnv = options.devLogin ?? null;
   const config = loadConfig({
     NODE_ENV: "test",
     ADMIN_EMAIL: adminEmail,
     APP_ORIGIN: appOrigin,
     SESSION_IP_SALT: TEST_SALT,
-    GOOGLE_CLIENT_ID: "test-client",
-    GOOGLE_CLIENT_SECRET: "test-secret",
+    ...(googleEnv === null
+      ? {}
+      : {
+          GOOGLE_CLIENT_ID: googleEnv.clientId,
+          GOOGLE_CLIENT_SECRET: googleEnv.clientSecret,
+        }),
+    ...(devLoginEnv === null
+      ? {}
+      : {
+          ...(devLoginEnv.email === undefined
+            ? {}
+            : { DEV_LOGIN_EMAIL: devLoginEnv.email }),
+          ...(devLoginEnv.password === undefined
+            ? {}
+            : { DEV_LOGIN_PASSWORD: devLoginEnv.password }),
+          ...(devLoginEnv.second === undefined
+            ? {}
+            : {
+                DEV_LOGIN_SECOND_EMAIL: devLoginEnv.second.email,
+                DEV_LOGIN_SECOND_PASSWORD: devLoginEnv.second.password,
+              }),
+        }),
     ...(livekitEnv.url === undefined ? {} : { LIVEKIT_URL: livekitEnv.url }),
     ...(livekitEnv.apiKey === undefined
       ? {}
@@ -347,6 +406,38 @@ export async function finishLogin(
   }
 
   return h.app.handle(new Request(target.toString(), { headers }));
+}
+
+/** Default credentials for the test-only local login. */
+export const DEV_LOGIN_EMAIL = "dev@example.com";
+export const DEV_LOGIN_PASSWORD = "dev-password-1";
+/** Optional second test-only local login account (two-device calls). */
+export const DEV_LOGIN_SECOND_EMAIL = "dev2@example.com";
+export const DEV_LOGIN_SECOND_PASSWORD = "dev-password-2";
+
+export interface DevLoginOptions {
+  email?: string;
+  password?: string;
+  ip?: string;
+  /** `null` sends no Origin header; defaults to the configured app origin. */
+  origin?: string | null;
+}
+
+/** `POST /auth/dev-login` through the production CSRF layer. */
+export function postDevLogin(
+  h: Harness,
+  options: DevLoginOptions = {},
+): Promise<Response> {
+  return mutate(h, "/auth/dev-login", {
+    method: "POST",
+    origin:
+      options.origin === undefined ? h.config.appOrigin : options.origin,
+    body: {
+      email: options.email ?? DEV_LOGIN_EMAIL,
+      password: options.password ?? DEV_LOGIN_PASSWORD,
+    },
+    ...(options.ip === undefined ? {} : { ip: options.ip }),
+  });
 }
 
 export interface LoginResult {

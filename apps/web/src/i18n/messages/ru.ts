@@ -149,4 +149,14 @@ export const ruMessages: Messages = {
   "errors.RATE_LIMITED": "Слишком много запросов. Подождите и повторите.",
   "errors.UPSTREAM_UNAVAILABLE": "Голосовой сервер недоступен.",
   "errors.INTERNAL": "Что-то пошло не так.",
+
+  // Тестовый локальный вход (DEV_LOGIN_EMAIL/DEV_LOGIN_PASSWORD), не production.
+  loginEmailLabel: "Адрес",
+  loginPasswordLabel: "Пароль",
+  loginLocalButton: "Войти",
+  loginLocalHint:
+    "Локальный тестовый вход: адрес должен быть в списке допуска. В production форма отключена.",
+  loginOr: "или",
+  loginError_bad_credentials: "Неверный адрес или пароль.",
+  loginError_dev_disabled: "Локальный вход на этом сервере не включён.",
 };
