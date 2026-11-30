@@ -1,13 +1,16 @@
 <!doctype html>
 <!-- %APP_LANG% and %PAGE_SURFACE% are filled from src/theme/palette.ts by the
-     vite theme plugin, so the html lang, the theme-color meta tag and the web
-     app manifest cannot drift apart. -->
+     vite theme plugin, so the html lang and the theme-color meta tag come from
+     the same tokens. The web app manifest is a static file
+     (public/manifest.webmanifest) and the build asserts its lang and colours
+     match those tokens. -->
 <html lang="%APP_LANG%">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="%PAGE_SURFACE%" />
     <meta name="description" content="Hands-free voice for group rides" />
+    <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="apple-touch-icon" href="/icons/icon-192.png" />
     <title>Mono Talk</title>
   </head>
