@@ -148,6 +148,8 @@ export class CallSession {
 
   private leaving = false;
   private joining = false;
+  /** The join-muted preference is applied once per call (see `applyJoinMute`). */
+  private joinMuteApplied = false;
   private reconnecting = false;
   private reconnectAttempt = 0;
   private snapshot: CallSnapshot;
@@ -226,14 +228,7 @@ export class CallSession {
       await this.room.connect(response.url, response.token, CONNECT_OPTIONS);
       await this.publishMutedMic();
       this.controller.notifyTrackAcquired();
-      // "Join with the microphone muted": set the manual latch before the
-      // in-call UI appears. The track is already published muted, so this only
-      // moves the gate to `ManualMuted`; the status, the button and the local
-      // rider row follow it. Read at join, so a mid-call toggle does not move
-      // the current call.
-      if (readJoinMuted()) {
-        this.controller.requestMute();
-      }
+      this.applyJoinMute();
       this.setPhase("connected");
     } catch (error) {
       this.handleJoinError(error);
@@ -248,6 +243,7 @@ export class CallSession {
       try {
         await this.publishMutedMic();
         this.controller.notifyTrackAcquired();
+        this.applyJoinMute();
         this.errorCode = null;
         this.setPhase("connected");
       } catch (error) {
@@ -422,6 +418,29 @@ export class CallSession {
       this.setPhase("reconnectFailed");
     } finally {
       this.reconnecting = false;
+    }
+  }
+
+  /**
+   * "Join with the microphone muted": sets the manual latch before the in-call
+   * UI appears. The track is already published muted, so this only moves the
+   * gate to `ManualMuted`; the status, the button and the local rider row
+   * follow it.
+   *
+   * An in-call retry resumes the call without re-applying the join preference,
+   * unless the first publish never happened (a permission error on the first
+   * join leaves the room connected with no track, so Retry's publish is the
+   * first success and must still honour the preference). The flag records the
+   * decision even when the preference is off, so a later retry neither re-reads
+   * nor toggles the latch, and a rider who already unmuted stays unmuted.
+   */
+  private applyJoinMute(): void {
+    if (this.joinMuteApplied) {
+      return;
+    }
+    this.joinMuteApplied = true;
+    if (readJoinMuted()) {
+      this.controller.requestMute();
     }
   }
 
