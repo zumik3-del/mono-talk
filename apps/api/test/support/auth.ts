@@ -115,6 +115,8 @@ export interface HarnessOptions {
   readonly google?: FakeGoogle;
   readonly verifier?: FakeVerifier;
   readonly revocation?: FakeRevocation;
+  /** Exact paths that skip the global CSRF Origin check. */
+  readonly csrfExemptPaths?: readonly string[];
   /**
    * Leave `idTokenVerifier` unset so the auth plugin builds the production
    * `jose` verifier. The injected `verifier` field then goes unused.
@@ -146,6 +148,9 @@ export function createHarness(options: HarnessOptions = {}): Harness {
     uptime: () => 0,
     database: temp.handle,
     config,
+    ...(options.csrfExemptPaths === undefined
+      ? {}
+      : { csrfExemptPaths: options.csrfExemptPaths }),
     auth: {
       clock,
       google,

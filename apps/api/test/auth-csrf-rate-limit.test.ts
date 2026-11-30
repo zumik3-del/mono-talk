@@ -400,3 +400,57 @@ describe("rate limiting per scope", () => {
     }
   });
 });
+
+describe("CSRF exemption seam for server-to-server callbacks", () => {
+  test("an exact exempt path skips the Origin check while other mutating routes still reject", async () => {
+    const h = createHarness({ csrfExemptPaths: ["/livekit/webhook"] });
+    try {
+      const app = h.app
+        .post("/livekit/webhook", () => ({ received: true }))
+        .post("/livekit/webhook/extra", () => ({ received: true }));
+
+      const exempt = await app.handle(
+        new Request(`${h.config.appOrigin}/livekit/webhook`, {
+          method: "POST",
+        }),
+      );
+      expect(exempt.status).toBe(200);
+      expect(await exempt.json()).toEqual({ received: true });
+
+      // The exemption is an exact path, never a prefix.
+      const prefix = await app.handle(
+        new Request(`${h.config.appOrigin}/livekit/webhook/extra`, {
+          method: "POST",
+        }),
+      );
+      expect(prefix.status).toBe(403);
+      expect(await errorCode(prefix)).toBe("CSRF_ORIGIN_MISMATCH");
+
+      // Browser-facing mutating routes keep the Origin requirement.
+      const logout = await mutate(h, "/auth/logout", {
+        method: "POST",
+        origin: null,
+      });
+      expect(logout.status).toBe(403);
+      expect(await errorCode(logout)).toBe("CSRF_ORIGIN_MISMATCH");
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  test("nothing is exempt when createApp receives no list", async () => {
+    const h = createHarness();
+    try {
+      const app = h.app.post("/livekit/webhook", () => ({ received: true }));
+      const response = await app.handle(
+        new Request(`${h.config.appOrigin}/livekit/webhook`, {
+          method: "POST",
+        }),
+      );
+      expect(response.status).toBe(403);
+      expect(await errorCode(response)).toBe("CSRF_ORIGIN_MISMATCH");
+    } finally {
+      h.cleanup();
+    }
+  });
+});

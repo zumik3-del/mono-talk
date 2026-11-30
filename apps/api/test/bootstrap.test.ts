@@ -123,7 +123,7 @@ describe("loadConfig", () => {
         NODE_ENV: "production",
         ADMIN_EMAIL: "Boss@Example.com",
         APP_ORIGIN: "https://talk.example.com",
-        SESSION_IP_SALT: "test-salt",
+        SESSION_IP_SALT: "s".repeat(32),
         GOOGLE_CLIENT_ID: "client-id",
         GOOGLE_CLIENT_SECRET: "client-secret",
       }).adminEmail,
@@ -147,7 +147,7 @@ describe("loadConfig", () => {
         NODE_ENV: "production",
         ADMIN_EMAIL: "boss@example.com",
         APP_ORIGIN: "https://talk.example.com",
-        SESSION_IP_SALT: "salt",
+        SESSION_IP_SALT: "s".repeat(32),
       }),
     ).toThrow(ConfigError);
     expect(() => loadConfig({ GOOGLE_CLIENT_ID: "id" })).toThrow(ConfigError);

@@ -152,15 +152,6 @@ export class SessionService {
     this.db.delete(sessions).where(eq(sessions.id, id)).run();
   }
 
-  /** Deletes every session of a user and returns the number of rows removed. */
-  revokeAll(userId: string): number {
-    return this.db
-      .delete(sessions)
-      .where(eq(sessions.userId, userId))
-      .returning({ id: sessions.id })
-      .all().length;
-  }
-
   /** Hash of an IP address for storage/logs (design §11.4). */
   hashIp(ip: string): string {
     return sha256Hex(`${ip}${this.config.sessionIpSalt}`);

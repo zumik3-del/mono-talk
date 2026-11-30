@@ -12,6 +12,8 @@ import {
 import type { ApiConfig } from "./config";
 import type { DatabaseHandle } from "./db/client";
 import { authRoutes, type AuthOverrides } from "./auth";
+import { MUTATING_METHODS } from "./http/methods";
+import { createLogger, type Logger } from "./logging";
 import { roomsRoutes } from "./rooms";
 
 export interface AppDependencies {
@@ -28,10 +30,21 @@ export interface AppDependencies {
    * revocation). Production leaves this unset and the plugin builds defaults.
    */
   readonly auth?: AuthOverrides;
+  /**
+   * Exact request paths that may skip the global Origin check (default: none).
+   *
+   * This is the registration point for server-to-server callbacks such as
+   * `POST /livekit/webhook` (#2782), which has no browser Origin and must
+   * verify the LiveKit signature itself. Matching is exact — never a prefix —
+   * so a plugin cannot widen the exemption by accident.
+   */
+  readonly csrfExemptPaths?: readonly string[];
+  /**
+   * Structured logger for the global error handler; defaults to a logger built
+   * from `config.logLevel`. Tests inject a capturing one.
+   */
+  readonly logger?: Logger;
 }
-
-/** Methods that must carry a same-origin `Origin` header (design §6.4). */
-const MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
 /** Maps Elysia's framework error codes onto the shared contract. */
 function toErrorCode(code: string | number): ErrorCode {
@@ -71,6 +84,9 @@ function toErrorCode(code: string | number): ErrorCode {
  * feature tasks only edit their own directories.
  */
 export function createApp(deps: AppDependencies) {
+  const logger = deps.logger ?? createLogger(deps.config.logLevel);
+  const csrfExemptPaths = new Set(deps.csrfExemptPaths ?? []);
+
   return new Elysia({ name: "mono-talk-api" })
     .derive(({ set }) => {
       const requestId = randomUUID();
@@ -78,9 +94,13 @@ export function createApp(deps: AppDependencies) {
       return { requestId };
     })
     // CSRF layer for every mutating route, including plugin routes: the
-    // Origin must equal APP_ORIGIN and a missing header is a mismatch.
+    // Origin must equal APP_ORIGIN and a missing header is a mismatch. Only an
+    // exact path in `csrfExemptPaths` is skipped (server-to-server callbacks).
     .onBeforeHandle({ as: "global" }, ({ request }) => {
       if (!MUTATING_METHODS.has(request.method)) {
+        return;
+      }
+      if (csrfExemptPaths.has(new URL(request.url).pathname)) {
         return;
       }
       if (request.headers.get("origin") !== deps.config.appOrigin) {
@@ -97,7 +117,10 @@ export function createApp(deps: AppDependencies) {
         const apiError = error instanceof ApiError ? error : undefined;
         const errorCode = apiError?.code ?? toErrorCode(code);
         if (apiError === undefined && errorCode === "INTERNAL") {
-          console.error(`[api] ${id} unhandled error`, error);
+          logger.error("api.unhandled_error", {
+            requestId: id,
+            error,
+          });
         }
         set.status = apiError?.status ?? ERROR_HTTP_STATUS[errorCode];
         set.headers[REQUEST_ID_HEADER] = id;

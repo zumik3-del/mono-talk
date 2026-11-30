@@ -10,6 +10,7 @@ import {
 import { createApp } from "../src/app";
 import { loadConfig } from "../src/config";
 import * as schema from "../src/db/schema";
+import { createLogger } from "../src/logging";
 
 const sqlite = new Database(":memory:");
 
@@ -64,5 +65,40 @@ describe("ApiError handling", () => {
     expect(body.error.details).toEqual([
       { path: "/", message: "slow down" },
     ]);
+  });
+
+  test("logs an unhandled error through the structured logger with the request id", async () => {
+    const lines: string[] = [];
+    const logger = createLogger("error", (line) => {
+      lines.push(line);
+    });
+    const failing = createApp({
+      version: "9.9.9-test",
+      uptime: () => 0,
+      database: {
+        sqlite,
+        db: drizzle(sqlite, { schema }),
+        close: () => {},
+      },
+      config: loadConfig({}),
+      logger,
+    }).get("/test/unhandled", () => {
+      throw new Error("boom");
+    });
+
+    const response = await failing.handle(
+      new Request("http://localhost/test/unhandled"),
+    );
+
+    expect(response.status).toBe(500);
+    const body = (await response.json()) as ApiErrorBody;
+    expect(body.error.code).toBe("INTERNAL");
+
+    expect(lines).toHaveLength(1);
+    const record = JSON.parse(lines[0] ?? "{}") as Record<string, unknown>;
+    expect(record["level"]).toBe("error");
+    expect(record["msg"]).toBe("api.unhandled_error");
+    expect(record["requestId"]).toBe(body.error.requestId);
+    expect(record["error"]).toEqual({ name: "Error", message: "boom" });
   });
 });

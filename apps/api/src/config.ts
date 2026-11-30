@@ -151,16 +151,42 @@ function readAppOrigin(env: Environment): string {
       `expected an http(s) origin, got "${raw}"`,
     );
   }
+  // A browser PWA with __Host-/Secure cookies must be served over TLS; an
+  // http origin in production would silently break the session cookies.
+  if (isProduction(env) && parsed.protocol !== "https:") {
+    throw new ConfigError(
+      CONFIG_KEYS.appOrigin,
+      `must use https when ${CONFIG_KEYS.nodeEnv}=production, got "${raw}"`,
+    );
+  }
   // Origins never carry a path, query or trailing slash (design §6.4).
   return parsed.origin;
 }
 
+/** Minimum SESSION_IP_SALT length in production (design §11.4). */
+export const MIN_SESSION_IP_SALT_LENGTH = 32;
+
 function readSessionIpSalt(env: Environment): string {
-  return readRequired(
+  const value = readRequired(
     env,
     CONFIG_KEYS.sessionIpSalt,
     DEFAULTS.sessionIpSalt,
   );
+  if (isProduction(env)) {
+    if (value === DEFAULTS.sessionIpSalt) {
+      throw new ConfigError(
+        CONFIG_KEYS.sessionIpSalt,
+        `must not use the development default when ${CONFIG_KEYS.nodeEnv}=production`,
+      );
+    }
+    if (value.length < MIN_SESSION_IP_SALT_LENGTH) {
+      throw new ConfigError(
+        CONFIG_KEYS.sessionIpSalt,
+        `must be at least ${MIN_SESSION_IP_SALT_LENGTH} characters when ${CONFIG_KEYS.nodeEnv}=production`,
+      );
+    }
+  }
+  return value;
 }
 
 function readGoogleConfig(env: Environment): GoogleConfig {

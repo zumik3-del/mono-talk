@@ -21,6 +21,7 @@ import {
   users,
 } from "../db/schema";
 import type * as schema from "../db/schema";
+import { MUTATING_METHODS } from "../http/methods";
 import { createLogger, type Logger } from "../logging";
 import { isAllowlisted, isValidEmail, normalizeEmail } from "./allowlist";
 import { writeAudit } from "./audit";
@@ -86,8 +87,6 @@ const AddAllowlistBody = Type.Object(
   },
   { additionalProperties: false },
 );
-
-const MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
 type HeaderBag = Record<string, string | number>;
 
