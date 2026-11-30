@@ -12,9 +12,19 @@ import {
 import type { ApiConfig } from "./config";
 import type { DatabaseHandle } from "./db/client";
 import { authRoutes, type AuthOverrides } from "./auth";
+import { systemClock } from "./auth/clock";
+import { createRequestAuthenticator } from "./auth/guard";
+import { noopRevocationHook } from "./auth/revocation";
 import { MUTATING_METHODS } from "./http/methods";
 import { createLogger, type Logger } from "./logging";
-import { roomsRoutes } from "./rooms";
+import {
+  assertProductionLiveKit,
+  createLiveKitRevocationHook,
+  createLiveKitService,
+  createLiveKitWebhookVerifier,
+  roomsRoutes,
+  type RoomsOverrides,
+} from "./rooms";
 
 export interface AppDependencies {
   /** Reported by GET /healthz; injected so tests are deterministic. */
@@ -30,6 +40,16 @@ export interface AppDependencies {
    * revocation). Production leaves this unset and the plugin builds defaults.
    */
   readonly auth?: AuthOverrides;
+  /**
+   * Test seams for the rooms plugin (LiveKit service and webhook verifier).
+   * Production leaves this unset and the plugin builds the real adapters.
+   */
+  readonly rooms?: RoomsOverrides;
+  /**
+   * True when the process runs with NODE_ENV=production. Enables the
+   * production guards (real LiveKit credentials and a real revocation hook).
+   */
+  readonly production?: boolean;
   /**
    * Exact request paths that may skip the global Origin check (default: none).
    *
@@ -87,6 +107,38 @@ export function createApp(deps: AppDependencies) {
   const logger = deps.logger ?? createLogger(deps.config.logLevel);
   const csrfExemptPaths = new Set(deps.csrfExemptPaths ?? []);
 
+  const clock = deps.auth?.clock ?? systemClock;
+  // `rooms`-supplied values win even when null, so a test can disable LiveKit
+  // explicitly while the config still carries keys.
+  const livekit =
+    deps.rooms?.livekit !== undefined
+      ? deps.rooms.livekit
+      : createLiveKitService(deps.config);
+  const webhookVerifier =
+    deps.rooms?.webhookVerifier !== undefined
+      ? deps.rooms.webhookVerifier
+      : createLiveKitWebhookVerifier(deps.config);
+  const revocation =
+    deps.auth?.revocation ??
+    (livekit === null
+      ? noopRevocationHook
+      : createLiveKitRevocationHook({
+          db: deps.database.db,
+          livekit,
+          logger,
+        }));
+
+  // The auth no-op hook must never be the production ejection path (§3.4).
+  assertProductionLiveKit(deps.production ?? false, deps.config, revocation);
+
+  // One authenticator for both plugins: the session and allowlist checks are
+  // the auth plugin's, and the `api` rate-limit bucket stays shared.
+  const authenticate = createRequestAuthenticator({
+    db: deps.database.db,
+    config: deps.config,
+    clock,
+  });
+
   return new Elysia({ name: "mono-talk-api" })
     .derive(({ set }) => {
       const requestId = randomUUID();
@@ -141,9 +193,21 @@ export function createApp(deps: AppDependencies) {
         db: deps.database.db,
         config: deps.config,
         ...(deps.auth ?? {}),
+        revocation,
+        authenticate,
       }),
     )
-    .use(roomsRoutes({ db: deps.database.db, config: deps.config }))
+    .use(
+      roomsRoutes({
+        db: deps.database.db,
+        config: deps.config,
+        authenticate,
+        clock,
+        livekit,
+        webhookVerifier,
+        logger,
+      }),
+    )
     .get(
       "/",
       (): { name: string; version: string } => ({

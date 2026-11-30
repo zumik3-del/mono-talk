@@ -5,6 +5,7 @@ import { ensureAdminBootstrap } from "./db/bootstrap";
 import { openDatabase } from "./db/client";
 import { startRetentionSweeps } from "./db/retention";
 import { createLogger } from "./logging";
+import { LIVEKIT_WEBHOOK_PATH } from "./rooms";
 import { APP_VERSION } from "./version";
 
 function readConfigOrExit(): ApiConfig {
@@ -35,13 +36,29 @@ function main(): void {
     );
   }
 
-  const app = createApp({
-    version: APP_VERSION,
-    uptime: () => process.uptime(),
-    database,
-    config,
-    logger,
-  });
+  let app: ReturnType<typeof createApp>;
+  try {
+    // The production guard lives in createApp: it refuses to start without
+    // real LiveKit credentials or with the auth no-op revocation hook.
+    app = createApp({
+      version: APP_VERSION,
+      uptime: () => process.uptime(),
+      database,
+      config,
+      logger,
+      production: process.env.NODE_ENV === "production",
+      // The LiveKit callback is server-to-server and has no browser Origin;
+      // the rooms plugin verifies the LiveKit signature itself (design §6.4).
+      csrfExemptPaths: [LIVEKIT_WEBHOOK_PATH],
+    });
+  } catch (error) {
+    if (error instanceof ConfigError) {
+      console.error(`[api] refusing to start: ${error.message}`);
+      database.close();
+      process.exit(1);
+    }
+    throw error;
+  }
 
   app.listen({ hostname: config.host, port: config.port });
   // Retention sweeps belong to the process entrypoint, never to createApp:

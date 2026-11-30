@@ -45,7 +45,12 @@ import {
   type RateLimitRule,
 } from "./rate-limit";
 import { noopRevocationHook, type RevocationHook } from "./revocation";
-import { SessionService, type AuthenticatedRequest } from "./sessions";
+import {
+  createRequestAuthenticator,
+  type HeaderBag,
+  type RequestAuthenticator,
+} from "./guard";
+import { SessionService } from "./sessions";
 
 /**
  * Dependencies the auth plugin receives from app.ts. Injected overrides let
@@ -60,6 +65,12 @@ export interface AuthRoutesDependencies {
   readonly google?: GoogleOAuthClient;
   readonly idTokenVerifier?: GoogleIdTokenVerifier;
   readonly revocation?: RevocationHook;
+  /**
+   * Shared session authenticator. app.ts builds one instance for the auth and
+   * rooms plugins so both use the same `api` rate-limit bucket; when omitted
+   * (auth tests) the plugin builds its own with the same semantics.
+   */
+  readonly authenticate?: RequestAuthenticator;
 }
 
 /** Optional overrides app.ts can forward without knowing their internals. */
@@ -87,8 +98,6 @@ const AddAllowlistBody = Type.Object(
   },
   { additionalProperties: false },
 );
-
-type HeaderBag = Record<string, string | number>;
 
 /**
  * Resolve the peer address used for IP rate limits (design §11.2).
@@ -204,41 +213,11 @@ export function authRoutes(deps: AuthRoutesDependencies) {
   const idTokenVerifier =
     deps.idTokenVerifier ?? createGoogleIdTokenVerifier(config, clock);
   const revocation = deps.revocation ?? noopRevocationHook;
-
-  function authenticateRequest(
-    request: Request,
-    headers: HeaderBag,
-  ): AuthenticatedRequest {
-    const token = readCookie(
-      request.headers.get("cookie"),
-      SESSION_COOKIE_NAME,
-    );
-    const result = sessionService.authenticate(token);
-
-    switch (result.kind) {
-      case "missing":
-        throw new ApiError("UNAUTHENTICATED");
-      case "invalid":
-        headers["set-cookie"] = clearCookie(SESSION_COOKIE_NAME);
-        throw new ApiError("UNAUTHENTICATED");
-      case "not_allowed":
-        headers["set-cookie"] = clearCookie(SESSION_COOKIE_NAME);
-        throw new ApiError("NOT_ALLOWED");
-      case "ok": {
-        enforceRateLimit(
-          limiter,
-          "api",
-          result.user.id,
-          RATE_LIMITS.api,
-          headers,
-        );
-        if (result.renewalCookie !== null) {
-          headers["set-cookie"] = result.renewalCookie;
-        }
-        return { user: result.user, session: result.session };
-      }
-    }
-  }
+  // Shared with the rooms plugin when app.ts supplies it; otherwise this
+  // instance keeps the exact pre-extraction semantics for the auth suites.
+  const authenticateRequest =
+    deps.authenticate ??
+    createRequestAuthenticator({ db, config, clock });
 
   return (
     new Elysia({ name: "mono-talk-auth" })
