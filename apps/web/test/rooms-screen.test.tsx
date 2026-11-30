@@ -231,3 +231,35 @@ describe("RoomsScreen card entry", () => {
     expect(logouts).toBe(0);
   });
 });
+
+describe("RoomsScreen create-room form (#2828)", () => {
+  test("no visible 'Room name' text, but the input keeps its accessible name", async () => {
+    await render();
+
+    const form = container.querySelector("form");
+    const input = form?.querySelector<HTMLInputElement>('input[type="text"]');
+    expect(form).not.toBeNull();
+    expect(input).not.toBeNull();
+
+    // The visible label element is gone from the form...
+    expect(form?.querySelector("label")).toBeNull();
+    expect(form?.textContent).not.toContain("Room name");
+    // ...while the translated label remains the input's accessible name and
+    // the placeholder is untouched.
+    expect(input?.getAttribute("aria-label")).toBe("Room name");
+    expect(input?.getAttribute("placeholder")).toBe("Sunday ride");
+    expect(input?.hasAttribute("required")).toBe(true);
+  });
+
+  test("the Russian form hides 'Название комнаты' but keeps it as the aria-label", async () => {
+    globalThis.localStorage.setItem("mono-talk.locale", "ru");
+    await render();
+
+    const form = container.querySelector("form");
+    const input = form?.querySelector<HTMLInputElement>('input[type="text"]');
+    expect(form?.querySelector("label")).toBeNull();
+    expect(form?.textContent).not.toContain("Название комнаты");
+    expect(input?.getAttribute("aria-label")).toBe("Название комнаты");
+    expect(input?.getAttribute("placeholder")).toBe("Воскресная покатушка");
+  });
+});
