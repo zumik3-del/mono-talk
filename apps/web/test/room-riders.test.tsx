@@ -403,7 +403,7 @@ function micOf(row: HTMLLIElement): Mic {
     element,
     label: element.getAttribute("aria-label"),
     tone:
-      ["text-rose-400", "text-slate-500", "text-emerald-400"].find((tone) =>
+      ["text-mic-muted", "text-mic-silent", "text-mic-speaking"].find((tone) =>
         element.classList.contains(tone),
       ) ?? null,
     crossed: svg?.querySelector('line[x1="2"][y1="2"]') !== null,
@@ -480,7 +480,7 @@ describe("in-call riders list: local mic state", () => {
 
     const mic = micOf(rowOf("Rider"));
     expect(mic.label).toBe("Microphone on");
-    expect(mic.tone).toBe("text-slate-500");
+    expect(mic.tone).toBe("text-mic-silent");
     expect(mic.plain).toBe(true);
     expect(mic.crossed).toBe(false);
   });
@@ -496,7 +496,7 @@ describe("in-call riders list: local mic state", () => {
     const mic = micOf(rowOf("Rider"));
     expect(onlySession().controller.getSnapshot().isMuted).toBe(true);
     expect(mic.label).toBe("Microphone off");
-    expect(mic.tone).toBe("text-rose-400");
+    expect(mic.tone).toBe("text-mic-muted");
     expect(mic.crossed).toBe(true);
     expect(mic.plain).toBe(false);
   });
@@ -511,7 +511,7 @@ describe("in-call riders list: local mic state", () => {
     expect(onlySession().controller.getSnapshot().isTransmitting).toBe(true);
     const mic = micOf(rowOf("Rider"));
     expect(mic.label).toBe("Microphone on");
-    expect(mic.tone).toBe("text-emerald-400");
+    expect(mic.tone).toBe("text-mic-speaking");
     expect(mic.plain).toBe(true);
     expect(mic.crossed).toBe(false);
   });
@@ -525,7 +525,7 @@ describe("in-call riders list: remote mic state", () => {
 
     const mic = micOf(rowOf("Mira"));
     expect(mic.label).toBe("Microphone off");
-    expect(mic.tone).toBe("text-rose-400");
+    expect(mic.tone).toBe("text-mic-muted");
     expect(mic.crossed).toBe(true);
     expect(mic.plain).toBe(false);
   });
@@ -538,7 +538,7 @@ describe("in-call riders list: remote mic state", () => {
 
     const mic = micOf(rowOf("Mira"));
     expect(mic.label).toBe("Microphone on");
-    expect(mic.tone).toBe("text-slate-500");
+    expect(mic.tone).toBe("text-mic-silent");
     expect(mic.plain).toBe(true);
     expect(mic.crossed).toBe(false);
   });
@@ -556,7 +556,7 @@ describe("in-call riders list: remote mic state", () => {
 
     const mic = micOf(rowOf("Mira"));
     expect(mic.label).toBe("Microphone on");
-    expect(mic.tone).toBe("text-emerald-400");
+    expect(mic.tone).toBe("text-mic-speaking");
     expect(mic.plain).toBe(true);
     expect(mic.crossed).toBe(false);
   });
@@ -570,8 +570,8 @@ describe("in-call riders list: remote mic state", () => {
       onlySession().controller.requestMute();
     });
 
-    expect(micOf(rowOf("Rider")).tone).toBe("text-rose-400");
-    expect(micOf(rowOf("Mira")).tone).toBe("text-rose-400");
+    expect(micOf(rowOf("Rider")).tone).toBe("text-mic-muted");
+    expect(micOf(rowOf("Mira")).tone).toBe("text-mic-muted");
     // Guard the assertion: a local speaking state must not repaint a muted
     // remote rider. Re-arm locally and confirm the remote stays crossed.
     await act(async () => {
@@ -579,8 +579,8 @@ describe("in-call riders list: remote mic state", () => {
     });
     await startVad();
     await vad({ at: 0, speech: true });
-    expect(micOf(rowOf("Rider")).tone).toBe("text-emerald-400");
-    expect(micOf(rowOf("Mira")).tone).toBe("text-rose-400");
+    expect(micOf(rowOf("Rider")).tone).toBe("text-mic-speaking");
+    expect(micOf(rowOf("Mira")).tone).toBe("text-mic-muted");
   });
 });
 
