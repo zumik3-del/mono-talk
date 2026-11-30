@@ -8,6 +8,11 @@ import {
 } from "../api/auth";
 import { ApiRequestError } from "../api/client";
 import { AuthShell } from "../components/AuthShell";
+import { Button } from "../components/ui/Button";
+import { Callout } from "../components/ui/Callout";
+import { FormField } from "../components/ui/FormField";
+import { EYEBROW, SECTION_TITLE } from "../components/ui/heading";
+import { cn } from "../components/ui/cn";
 
 const ERROR_KEYS: Readonly<Record<string, MessageKey>> = {
   access_denied: "loginError_access_denied",
@@ -106,79 +111,62 @@ export function LoginScreen({ expired }: { expired: boolean }) {
 
   return (
     <AuthShell>
-      <h2 className="text-lg font-semibold">{t("loginTitle")}</h2>
-      <p className="mt-2 text-sm text-slate-400">{t("loginSubtitle")}</p>
+      <h2 className={SECTION_TITLE}>{t("loginTitle")}</h2>
+      <p className="mt-2 text-sm text-secondary">{t("loginSubtitle")}</p>
 
       {expired ? (
-        <p className="mt-4 rounded-lg border border-amber-800 bg-amber-950/40 px-3 py-2 text-sm text-amber-300">
+        <Callout tone="warning" className="mt-4">
           {t("loginExpired")}
-        </p>
+        </Callout>
       ) : null}
 
       {errorKey !== null ? (
-        <p className="mt-4 rounded-lg border border-rose-800 bg-rose-950/40 px-3 py-2 text-sm text-rose-300">
+        <Callout tone="danger" className="mt-4">
           {t(errorKey)}
-        </p>
+        </Callout>
       ) : null}
 
       {resolved.google ? (
         <>
-          <a
-            href={googleLoginUrl(next)}
-            className="mt-6 block rounded-xl bg-emerald-500 px-4 py-3 text-center text-sm font-semibold text-slate-950"
-          >
+          <Button href={googleLoginUrl(next)} className="mt-6 w-full">
             {t("loginButton")}
-          </a>
-          <p className="mt-3 text-xs text-slate-500">{t("loginHint")}</p>
+          </Button>
+          <p className="mt-3 text-xs text-muted">{t("loginHint")}</p>
         </>
       ) : null}
 
       {resolved.local ? (
         <form onSubmit={submitLocal} className="mt-6 flex flex-col gap-3">
           {resolved.google ? (
-            <p className="text-center text-xs uppercase tracking-wide text-slate-600">
-              {t("loginOr")}
-            </p>
+            <p className={cn(EYEBROW, "text-center")}>{t("loginOr")}</p>
           ) : null}
-          <label className="text-xs text-slate-500">
-            {t("loginEmailLabel")}
-            <input
-              type="email"
-              required
-              autoComplete="username"
-              value={email}
-              onChange={(event) => {
-                setEmail(event.target.value);
-              }}
-              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-600"
-            />
-          </label>
-          <label className="text-xs text-slate-500">
-            {t("loginPasswordLabel")}
-            <input
-              type="password"
-              required
-              autoComplete="current-password"
-              value={password}
-              onChange={(event) => {
-                setPassword(event.target.value);
-              }}
-              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-600"
-            />
-          </label>
+          <FormField
+            type="email"
+            label={t("loginEmailLabel")}
+            required
+            autoComplete="username"
+            value={email}
+            onChange={(event) => {
+              setEmail(event.target.value);
+            }}
+          />
+          <FormField
+            type="password"
+            label={t("loginPasswordLabel")}
+            required
+            autoComplete="current-password"
+            value={password}
+            onChange={(event) => {
+              setPassword(event.target.value);
+            }}
+          />
           {localError !== null ? (
-            <p className="rounded-lg border border-rose-800 bg-rose-950/40 px-3 py-2 text-sm text-rose-300">
-              {t(localError)}
-            </p>
+            <Callout tone="danger">{t(localError)}</Callout>
           ) : null}
-          <button
-            type="submit"
-            disabled={submitting}
-            className="rounded-xl bg-emerald-500 px-4 py-3 text-sm font-semibold text-slate-950 disabled:opacity-50"
-          >
+          <Button type="submit" busy={submitting} className="w-full">
             {t("loginLocalButton")}
-          </button>
-          <p className="text-xs text-slate-500">{t("loginLocalHint")}</p>
+          </Button>
+          <p className="text-xs text-muted">{t("loginLocalHint")}</p>
         </form>
       ) : null}
     </AuthShell>

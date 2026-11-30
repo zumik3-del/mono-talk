@@ -1,32 +1,35 @@
 import { LOCALES, useI18n } from "../i18n";
+import { Button } from "./ui/Button";
 
-/** ru/en toggle shared by every screen. */
+/**
+ * ru/en toggle shared by every screen.
+ *
+ * Two 44px `Button` targets in one bordered group: the active locale is the
+ * primary fill, the other the ghost variant, so hover, active and focus-visible
+ * feedback comes from the shared control rather than from local styles.
+ */
 export function LocaleSwitch() {
   const { locale, setLocale, t } = useI18n();
 
   return (
     <div
-      className="flex gap-1 rounded-full border border-slate-800 p-1"
+      className="inline-flex items-center gap-1 rounded-lg border border-line p-1"
       role="group"
       aria-label={t("languageLabel")}
     >
       {LOCALES.map((code) => (
-        <button
+        <Button
           key={code}
-          type="button"
+          size="xs"
+          variant={code === locale ? "primary" : "ghost"}
           onClick={() => {
             setLocale(code);
           }}
           aria-pressed={code === locale}
           aria-label={t("switchTo", { language: code.toUpperCase() })}
-          className={
-            code === locale
-              ? "rounded-full bg-emerald-500 px-3 py-1 text-xs font-semibold text-slate-950"
-              : "rounded-full px-3 py-1 text-xs font-semibold text-slate-400"
-          }
         >
           {code.toUpperCase()}
-        </button>
+        </Button>
       ))}
     </div>
   );
