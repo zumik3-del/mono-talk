@@ -1,0 +1,607 @@
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  mock,
+  test,
+} from "bun:test";
+import { GlobalRegistrator } from "@happy-dom/global-registrator";
+import { act, createElement, type ReactElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { Room, RoomEvent, type RemoteParticipant } from "livekit-client";
+import type { JoinResponse, MeResponse } from "@mono-talk/shared";
+import type { CallSession } from "../src/livekit/session";
+
+/**
+ * The riders list after #2828: local and remote riders share one three-state mic
+ * icon, driven from the transmit snapshot / the LiveKit publication, and the
+ * "Nobody else is here yet." hint is gone from both locales.
+ *
+ * The wire is stubbed exactly like room-screen.test.tsx (no LiveKit server in a
+ * unit test); the render path, the transmit controller and its state machine are
+ * real. The three local states are driven through the controller, never by
+ * handing a state prop to the icon.
+ */
+
+Bun.plugin({
+  name: "vite-worker-url",
+  setup(build) {
+    build.onResolve({ filter: /\?worker&url$/ }, (args) => ({
+      path: args.path,
+      namespace: "vite-worker-url",
+    }));
+    build.onLoad({ filter: /.*/, namespace: "vite-worker-url" }, () => ({
+      contents: 'export default "/fake-vad-worklet.js";',
+      loader: "js",
+    }));
+  },
+});
+
+let joinCalls = 0;
+
+function joinResponse(): JoinResponse {
+  return {
+    token: "e2e-token",
+    url: "wss://livekit.invalid",
+    expiresAt: new Date(Date.now() + 60 * 60_000).toISOString(),
+    room: {
+      id: "room-1",
+      name: "Sunday ride",
+      ownerUserId: "user-1",
+      memberCount: 3,
+      activeCount: 1,
+      isMember: true,
+      closedAt: null,
+    },
+    participants: [],
+  };
+}
+
+mock.module("../src/api/rooms", () => ({
+  fetchRooms: async () => [],
+  createRoom: async () => {
+    throw new Error("createRoom must not be called");
+  },
+  fetchRoom: async () => {
+    throw new Error("fetchRoom must not be called");
+  },
+  joinRoom: async () => {
+    joinCalls += 1;
+    return joinResponse();
+  },
+  leaveRoom: async () => undefined,
+}));
+
+/** A remote rider as the session sees it: identity, name, metadata, mic flag. */
+class FakeRemoteParticipant {
+  isSpeaking = false;
+  readonly metadata: string | undefined = undefined;
+
+  constructor(
+    readonly identity: string,
+    readonly name: string,
+    private enabled: boolean,
+  ) {}
+
+  get isMicrophoneEnabled(): boolean {
+    return this.enabled;
+  }
+
+  setMicrophoneEnabled(enabled: boolean): void {
+    this.enabled = enabled;
+  }
+}
+
+class FakeMediaStreamTrack {
+  private static nextId = 0;
+
+  readonly kind = "audio";
+  readonly id = `media-track-${(FakeMediaStreamTrack.nextId += 1)}`;
+  enabled = true;
+
+  addEventListener(): void {}
+  removeEventListener(): void {}
+  stop(): void {}
+}
+
+class FakeMediaStream {
+  constructor(readonly tracks: FakeMediaStreamTrack[]) {}
+
+  getTracks(): FakeMediaStreamTrack[] {
+    return [...this.tracks];
+  }
+
+  getAudioTracks(): FakeMediaStreamTrack[] {
+    return [...this.tracks];
+  }
+}
+
+/** Every worklet the controller instantiated, newest last. */
+const workletNodes: FakeAudioWorkletNode[] = [];
+
+class FakeAudioWorkletNode {
+  readonly port: { onmessage: ((event: MessageEvent) => void) | null } = {
+    onmessage: null,
+  };
+
+  constructor() {
+    workletNodes.push(this);
+  }
+
+  connect<T>(next: T): T {
+    return next;
+  }
+
+  disconnect(): void {}
+}
+
+class FakeAudioContext {
+  state: "suspended" | "running" | "closed" = "running";
+  readonly destination = {};
+  readonly audioWorklet = { addModule: async (): Promise<void> => undefined };
+
+  resume = async (): Promise<void> => {
+    if (this.state !== "closed") {
+      this.state = "running";
+    }
+  };
+
+  close = async (): Promise<void> => {
+    this.state = "closed";
+  };
+
+  createMediaStreamSource(): {
+    connect: (next: unknown) => unknown;
+    disconnect: () => void;
+  } {
+    return {
+      connect: (next: unknown): unknown => next,
+      disconnect: () => undefined,
+    };
+  }
+
+  createGain(): {
+    gain: { value: number };
+    connect: (next: unknown) => unknown;
+    disconnect: () => void;
+  } {
+    return {
+      gain: { value: 0 },
+      connect: (next: unknown): unknown => next,
+      disconnect: () => undefined,
+    };
+  }
+
+  createMediaStreamDestination(): {
+    stream: FakeMediaStream;
+    disconnect: () => void;
+  } {
+    return {
+      stream: new FakeMediaStream([new FakeMediaStreamTrack()]),
+      disconnect: () => undefined,
+    };
+  }
+}
+
+function installMediaGlobals(): void {
+  const globals = globalThis as unknown as Record<string, unknown>;
+  globals.AudioContext = function createAudioContext(): FakeAudioContext {
+    return new FakeAudioContext();
+  };
+  globals.AudioWorkletNode = FakeAudioWorkletNode;
+  globals.MediaStream = FakeMediaStream;
+  globals.MediaStreamTrack = FakeMediaStreamTrack;
+}
+
+function restoreMediaGlobals(): void {
+  const globals = globalThis as unknown as Record<string, unknown>;
+  delete globals.AudioContext;
+  delete globals.AudioWorkletNode;
+  delete globals.MediaStream;
+  delete globals.MediaStreamTrack;
+}
+
+type RoomScreenModule = typeof import("../src/screens/RoomScreen");
+type I18nModule = typeof import("../src/i18n");
+type SessionModule = typeof import("../src/livekit/session");
+
+let RoomScreen: RoomScreenModule["RoomScreen"];
+let I18nProvider: I18nModule["I18nProvider"];
+let CallSessionClass: SessionModule["CallSession"];
+
+/** Every session the screen constructed, in `join()` order. */
+const sessions: CallSession[] = [];
+
+type Restore = () => void;
+const restores: Restore[] = [];
+
+function patchPrototype(
+  ctor: { prototype: object },
+  name: string,
+  replacement: null | ((this: CallSession, ...args: never[]) => unknown),
+): void {
+  const record = ctor.prototype as unknown as Record<string, unknown>;
+  const original = record[name];
+  record[name] = replacement;
+  restores.push(() => {
+    record[name] = original;
+  });
+}
+
+/** livekit-client's `Room` puts the wire on instance fields. */
+function stubWire(room: Room): void {
+  const record = room as unknown as Record<string, unknown>;
+  record.connect = async () => undefined;
+  record.disconnect = async () => undefined;
+  record.startAudio = async () => true;
+  record.dispose = async () => undefined;
+}
+
+let registered = false;
+
+beforeAll(async () => {
+  GlobalRegistrator.register({ url: "http://localhost/rooms/room-1" });
+  registered = true;
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT =
+    true;
+  // The transmit controller runs for real, so its VAD nodes need stand-ins.
+  installMediaGlobals();
+
+  ({ RoomScreen } = await import("../src/screens/RoomScreen"));
+  ({ I18nProvider } = await import("../src/i18n"));
+  ({ CallSession: CallSessionClass } = await import("../src/livekit/session"));
+
+  // Media capture is not under test here.
+  patchPrototype(CallSessionClass, "publishMutedMic", async () => undefined);
+  patchPrototype(CallSessionClass, "teardownMic", async () => undefined);
+
+  const proto = CallSessionClass.prototype as unknown as Record<
+    string,
+    unknown
+  >;
+  const realJoin = proto.join as (this: CallSession) => Promise<void>;
+  patchPrototype(
+    CallSessionClass,
+    "join",
+    async function (this: CallSession): Promise<void> {
+      sessions.push(this);
+      stubWire(this.room);
+      await realJoin.call(this);
+    },
+  );
+});
+
+afterAll(async () => {
+  while (restores.length > 0) {
+    restores.pop()?.();
+  }
+  if (registered) {
+    registered = false;
+    await GlobalRegistrator.unregister();
+  }
+  restoreMediaGlobals();
+});
+
+const ME: MeResponse = {
+  user: {
+    id: "user-1",
+    email: "rider@example.com",
+    name: "Rider",
+    pictureUrl: null,
+    isAdmin: false,
+  },
+  session: {
+    expiresAt: "2027-01-01T00:00:00.000Z",
+    absoluteExpiresAt: "2027-01-02T00:00:00.000Z",
+  },
+};
+
+let container: HTMLElement;
+let root: Root | null;
+
+beforeEach(() => {
+  sessions.length = 0;
+  joinCalls = 0;
+  workletNodes.length = 0;
+  globalThis.localStorage.setItem("mono-talk.locale", "en");
+  container = document.createElement("div");
+  document.body.append(container);
+  root = null;
+});
+
+afterEach(async () => {
+  if (root !== null) {
+    const mounted = root;
+    root = null;
+    await act(async () => {
+      mounted.unmount();
+    });
+  }
+  await new Promise((resolve) => {
+    setTimeout(resolve, 10);
+  });
+  container.remove();
+});
+
+function screen(roomId: string): ReactElement {
+  return createElement(
+    I18nProvider,
+    null,
+    createElement(RoomScreen, {
+      roomId,
+      me: ME,
+      onLogout: () => undefined,
+      onNavigate: () => undefined,
+    }),
+  );
+}
+
+async function render(roomId = "room-1"): Promise<void> {
+  await act(async () => {
+    root = createRoot(container);
+    root.render(screen(roomId));
+  });
+}
+
+/** Flushes the join promise chain and the deferred-dispose timer. */
+async function settle(): Promise<void> {
+  await act(async () => {
+    await new Promise((resolve) => {
+      setTimeout(resolve, 10);
+    });
+  });
+}
+
+function onlySession(): CallSession {
+  const [only] = sessions;
+  if (only === undefined) {
+    throw new Error("RoomScreen did not create a CallSession");
+  }
+  return only;
+}
+
+function participantRows(): HTMLLIElement[] {
+  return Array.from(
+    container.querySelectorAll<HTMLLIElement>(
+      'ul[data-testid="participants"] li',
+    ),
+  );
+}
+
+/** The row of the rider whose rendered text contains `name`. */
+function rowOf(name: string): HTMLLIElement {
+  const row = participantRows().find((element) =>
+    element.textContent?.includes(name),
+  );
+  if (row === undefined) {
+    throw new Error(`no participants row for ${name}`);
+  }
+  return row;
+}
+
+interface Mic {
+  readonly element: HTMLSpanElement;
+  readonly label: string | null;
+  readonly tone: string | null;
+  /** The muted glyph draws the 2,2 -> 22,22 strike-through line. */
+  readonly crossed: boolean;
+  /** The plain glyph keeps the microphone body as a <rect>. */
+  readonly plain: boolean;
+}
+
+/** Reads the rendered icon of one rider row. */
+function micOf(row: HTMLLIElement): Mic {
+  const element = row.querySelector<HTMLSpanElement>('span[role="img"]');
+  if (element === null) {
+    throw new Error("the riders row must render a mic icon");
+  }
+  const svg = element.querySelector("svg");
+  return {
+    element,
+    label: element.getAttribute("aria-label"),
+    tone:
+      ["text-rose-400", "text-slate-500", "text-emerald-400"].find((tone) =>
+        element.classList.contains(tone),
+      ) ?? null,
+    crossed: svg?.querySelector('line[x1="2"][y1="2"]') !== null,
+    plain: svg?.querySelector("rect") !== null,
+  };
+}
+
+async function emitRoomEvent(
+  event: RoomEvent,
+  ...args: unknown[]
+): Promise<void> {
+  const room = onlySession().room as unknown as {
+    emit: (event: RoomEvent, ...args: unknown[]) => void;
+  };
+  await act(async () => {
+    room.emit(event, ...args);
+  });
+  await settle();
+}
+
+function addRemote(rider: FakeRemoteParticipant): void {
+  onlySession().room.remoteParticipants.set(
+    rider.identity,
+    rider as unknown as RemoteParticipant,
+  );
+}
+
+async function connectRemote(rider: FakeRemoteParticipant): Promise<void> {
+  addRemote(rider);
+  await emitRoomEvent(RoomEvent.ParticipantConnected, rider);
+}
+
+/** Feeds one worklet frame through the real `AudioWorkletNode.port.onmessage`. */
+async function vad(frame: {
+  readonly at: number;
+  readonly speech?: boolean;
+  readonly silence?: boolean;
+  readonly rmsDb?: number;
+}): Promise<void> {
+  const node = workletNodes.at(-1);
+  if (node === undefined) {
+    throw new Error("the transmit controller did not create a worklet node");
+  }
+  const onmessage = node.port.onmessage;
+  if (onmessage === null) {
+    throw new Error("the worklet port has no listener");
+  }
+  await act(async () => {
+    onmessage({
+      data: {
+        type: "vad",
+        speech: frame.speech ?? false,
+        silence: frame.silence ?? false,
+        rmsDb: frame.rmsDb ?? -20,
+        at: frame.at,
+      },
+    } as MessageEvent);
+  });
+}
+
+/** Starts the real VAD loop so speech can open the gate (no capture needed). */
+async function startVad(): Promise<void> {
+  const track = new FakeMediaStreamTrack();
+  await act(async () => {
+    await onlySession().controller.start(track as unknown as MediaStreamTrack);
+  });
+  expect(workletNodes.length).toBeGreaterThan(0);
+}
+
+describe("in-call riders list: local mic state", () => {
+  test("joined and silent renders the plain grey icon, not the crossed one", async () => {
+    await render();
+    await settle();
+
+    const mic = micOf(rowOf("Rider"));
+    expect(mic.label).toBe("Microphone on");
+    expect(mic.tone).toBe("text-slate-500");
+    expect(mic.plain).toBe(true);
+    expect(mic.crossed).toBe(false);
+  });
+
+  test("manual mute renders the crossed rose icon", async () => {
+    await render();
+    await settle();
+
+    await act(async () => {
+      onlySession().controller.requestMute();
+    });
+
+    const mic = micOf(rowOf("Rider"));
+    expect(onlySession().controller.getSnapshot().isMuted).toBe(true);
+    expect(mic.label).toBe("Microphone off");
+    expect(mic.tone).toBe("text-rose-400");
+    expect(mic.crossed).toBe(true);
+    expect(mic.plain).toBe(false);
+  });
+
+  test("a VAD speech frame renders the plain emerald icon", async () => {
+    await render();
+    await settle();
+    await startVad();
+
+    await vad({ at: 0, rmsDb: -20, speech: true });
+
+    expect(onlySession().controller.getSnapshot().isTransmitting).toBe(true);
+    const mic = micOf(rowOf("Rider"));
+    expect(mic.label).toBe("Microphone on");
+    expect(mic.tone).toBe("text-emerald-400");
+    expect(mic.plain).toBe(true);
+    expect(mic.crossed).toBe(false);
+  });
+});
+
+describe("in-call riders list: remote mic state", () => {
+  test("mic off renders the crossed rose icon", async () => {
+    await render();
+    await settle();
+    await connectRemote(new FakeRemoteParticipant("remote-1", "Mira", false));
+
+    const mic = micOf(rowOf("Mira"));
+    expect(mic.label).toBe("Microphone off");
+    expect(mic.tone).toBe("text-rose-400");
+    expect(mic.crossed).toBe(true);
+    expect(mic.plain).toBe(false);
+  });
+
+  test("mic on but quiet renders the plain grey icon", async () => {
+    await render();
+    await settle();
+    const remote = new FakeRemoteParticipant("remote-1", "Mira", true);
+    await connectRemote(remote);
+
+    const mic = micOf(rowOf("Mira"));
+    expect(mic.label).toBe("Microphone on");
+    expect(mic.tone).toBe("text-slate-500");
+    expect(mic.plain).toBe(true);
+    expect(mic.crossed).toBe(false);
+  });
+
+  test("mic on and speaking renders the plain emerald icon", async () => {
+    await render();
+    await settle();
+    const remote = new FakeRemoteParticipant("remote-1", "Mira", true);
+    await connectRemote(remote);
+
+    remote.isSpeaking = true;
+    (onlySession().room as unknown as { activeSpeakers: unknown[] }).activeSpeakers =
+      [remote];
+    await emitRoomEvent(RoomEvent.ActiveSpeakersChanged, [remote]);
+
+    const mic = micOf(rowOf("Mira"));
+    expect(mic.label).toBe("Microphone on");
+    expect(mic.tone).toBe("text-emerald-400");
+    expect(mic.plain).toBe(true);
+    expect(mic.crossed).toBe(false);
+  });
+
+  test("a remote rider's tone does not follow the local gate", async () => {
+    await render();
+    await settle();
+    await connectRemote(new FakeRemoteParticipant("remote-1", "Mira", false));
+
+    await act(async () => {
+      onlySession().controller.requestMute();
+    });
+
+    expect(micOf(rowOf("Rider")).tone).toBe("text-rose-400");
+    expect(micOf(rowOf("Mira")).tone).toBe("text-rose-400");
+    // Guard the assertion: a local speaking state must not repaint a muted
+    // remote rider. Re-arm locally and confirm the remote stays crossed.
+    await act(async () => {
+      onlySession().controller.requestUnmute();
+    });
+    await startVad();
+    await vad({ at: 0, speech: true });
+    expect(micOf(rowOf("Rider")).tone).toBe("text-emerald-400");
+    expect(micOf(rowOf("Mira")).tone).toBe("text-rose-400");
+  });
+});
+
+describe("in-call riders list: removed hint", () => {
+  test("the local-only roster renders no 'Nobody else is here yet.'", async () => {
+    await render();
+    await settle();
+
+    expect(participantRows()).toHaveLength(1);
+    expect(container.textContent).not.toContain("Nobody else is here yet.");
+    // The old hint also carried this styling; the text is what must be gone.
+    expect(container.textContent).not.toMatch(/no one|nobody else/i);
+  });
+
+  test("the Russian locale renders no 'Больше пока никого нет.'", async () => {
+    globalThis.localStorage.setItem("mono-talk.locale", "ru");
+    await render();
+    await settle();
+
+    expect(participantRows()).toHaveLength(1);
+    expect(container.textContent).not.toContain("Больше пока никого нет.");
+    expect(container.textContent).not.toContain("Никого");
+  });
+});

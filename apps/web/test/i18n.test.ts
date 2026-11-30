@@ -20,6 +20,12 @@ describe("i18n parity", () => {
     }
   });
 
+  test("the removed callNoParticipants key stays gone", () => {
+    // #2828 dropped the local-only hint; the catalogue must not grow it back.
+    expect(Object.keys(enMessages)).not.toContain("callNoParticipants");
+    expect(Object.keys(ruMessages)).not.toContain("callNoParticipants");
+  });
+
   test("known error codes map to a localised message", () => {
     expect(errorMessageKey("ROOM_FULL")).toBe("errors.ROOM_FULL");
     expect(errorMessageKey("NOT_FOUND")).toBe("errors.NOT_FOUND");

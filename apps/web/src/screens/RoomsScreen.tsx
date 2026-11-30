@@ -152,20 +152,18 @@ export function RoomsScreen({ me, onLogout, onNavigate }: RoomsScreenProps) {
             </p>
           ) : null}
           <form onSubmit={create} className="flex flex-wrap items-end gap-2">
-            <label className="min-w-0 flex-1 text-xs text-slate-500">
-              {t("roomCreateLabel")}
-              <input
-                type="text"
-                required
-                maxLength={ROOM_NAME_MAX_LENGTH}
-                value={name}
-                onChange={(event) => {
-                  setName(event.target.value);
-                }}
-                placeholder={t("roomCreatePlaceholder")}
-                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-600"
-              />
-            </label>
+            <input
+              type="text"
+              required
+              maxLength={ROOM_NAME_MAX_LENGTH}
+              value={name}
+              onChange={(event) => {
+                setName(event.target.value);
+              }}
+              aria-label={t("roomCreateLabel")}
+              placeholder={t("roomCreatePlaceholder")}
+              className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-600"
+            />
             <button
               type="submit"
               disabled={busy}

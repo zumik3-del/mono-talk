@@ -14,6 +14,10 @@ import {
 import type { ErrorCode, JoinResponse, MeResponse } from "@mono-talk/shared";
 import { ApiRequestError } from "../api/client";
 import { joinRoom, leaveRoom } from "../api/rooms";
+import {
+  readJoinMuted,
+  readVadThresholds,
+} from "../settings/deviceSettings";
 import { TransmitController } from "../transmit/controller";
 import { OPUS_MAX_BITRATE, TOKEN_REFRESH_LEAD_MS } from "../transmit/constants";
 import { reconnectDelay, RECONNECT_MAX_ATTEMPTS } from "./reconnect";
@@ -144,6 +148,8 @@ export class CallSession {
 
   private leaving = false;
   private joining = false;
+  /** The join-muted preference is applied once per call (see `applyJoinMute`). */
+  private joinMuteApplied = false;
   private reconnecting = false;
   private reconnectAttempt = 0;
   private snapshot: CallSnapshot;
@@ -155,7 +161,14 @@ export class CallSession {
     this.roomId = roomId;
     this.me = me;
     this.deps = deps;
-    this.controller = new TransmitController();
+    // Device settings are read once per call: joining again (room tap, direct
+    // load or reload) creates a fresh session, so a change made in the profile
+    // dialog applies at the next join, never to the call in progress.
+    const vad = readVadThresholds();
+    this.controller = new TransmitController({
+      vadOpenThresholdDbfs: vad.openThresholdDbfs,
+      vadCloseThresholdDbfs: vad.closeThresholdDbfs,
+    });
     this.snapshot = {
       phase: "prejoin",
       roomName: null,
@@ -215,6 +228,7 @@ export class CallSession {
       await this.room.connect(response.url, response.token, CONNECT_OPTIONS);
       await this.publishMutedMic();
       this.controller.notifyTrackAcquired();
+      this.applyJoinMute();
       this.setPhase("connected");
     } catch (error) {
       this.handleJoinError(error);
@@ -229,6 +243,7 @@ export class CallSession {
       try {
         await this.publishMutedMic();
         this.controller.notifyTrackAcquired();
+        this.applyJoinMute();
         this.errorCode = null;
         this.setPhase("connected");
       } catch (error) {
@@ -403,6 +418,29 @@ export class CallSession {
       this.setPhase("reconnectFailed");
     } finally {
       this.reconnecting = false;
+    }
+  }
+
+  /**
+   * "Join with the microphone muted": sets the manual latch before the in-call
+   * UI appears. The track is already published muted, so this only moves the
+   * gate to `ManualMuted`; the status, the button and the local rider row
+   * follow it.
+   *
+   * An in-call retry resumes the call without re-applying the join preference,
+   * unless the first publish never happened (a permission error on the first
+   * join leaves the room connected with no track, so Retry's publish is the
+   * first success and must still honour the preference). The flag records the
+   * decision even when the preference is off, so a later retry neither re-reads
+   * nor toggles the latch, and a rider who already unmuted stays unmuted.
+   */
+  private applyJoinMute(): void {
+    if (this.joinMuteApplied) {
+      return;
+    }
+    this.joinMuteApplied = true;
+    if (readJoinMuted()) {
+      this.controller.requestMute();
     }
   }
 

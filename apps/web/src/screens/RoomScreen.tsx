@@ -298,7 +298,7 @@ function InCall({
           compact
         />
 
-        <div className="flex items-center justify-between gap-3">
+        <div className="flex w-full justify-center">
           <h2 className="min-w-0 truncate text-lg font-semibold">
             {call.roomName ?? ""}
           </h2>
@@ -431,9 +431,17 @@ function InCall({
               </h3>
               <ul data-testid="participants" className="flex flex-col gap-2">
                 {call.participants.map((participant) => {
-                  const microphoneEnabled = participant.isLocal
-                    ? transmit.isTransmitting
-                    : participant.microphoneEnabled;
+                  const micState: MicState = participant.isLocal
+                    ? transmit.isMuted
+                      ? "muted"
+                      : transmit.isTransmitting
+                        ? "speaking"
+                        : "silent"
+                    : participant.microphoneEnabled
+                      ? participant.isSpeaking
+                        ? "speaking"
+                        : "silent"
+                      : "muted";
                   return (
                     <li
                       key={participant.identity}
@@ -456,20 +464,11 @@ function InCall({
                           </span>
                         ) : null}
                       </span>
-                      {microphoneEnabled ? (
-                        <MicIcon label={t("micOn")} />
-                      ) : (
-                        <MicOffIcon label={t("micOff")} />
-                      )}
+                      <MicIcon state={micState} />
                     </li>
                   );
                 })}
               </ul>
-              {call.participants.length <= 1 ? (
-                <p className="mt-2 text-xs text-slate-500">
-                  {t("callNoParticipants")}
-                </p>
-              ) : null}
             </section>
 
             <p
@@ -585,30 +584,24 @@ function Avatar({
   );
 }
 
-function MicIcon({ label }: { readonly label: string }) {
-  return (
-    <span role="img" aria-label={label} className="shrink-0 text-emerald-400">
-      <svg
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        aria-hidden="true"
-        className="h-4 w-4"
-      >
-        <rect x="9" y="2" width="6" height="12" rx="3" />
-        <path d="M5 11a7 7 0 0 0 14 0" />
-        <line x1="12" y1="18" x2="12" y2="22" />
-      </svg>
-    </span>
-  );
-}
+/** Riders-list mic states: muted is crossed out, silent/speaking share the plain icon. */
+type MicState = "muted" | "silent" | "speaking";
 
-function MicOffIcon({ label }: { readonly label: string }) {
+const MIC_TONE_CLASSES: Readonly<Record<MicState, string>> = {
+  muted: "text-rose-400",
+  silent: "text-slate-500",
+  speaking: "text-emerald-400",
+};
+
+function MicIcon({ state }: { readonly state: MicState }) {
+  const { t } = useI18n();
+  const muted = state === "muted";
   return (
-    <span role="img" aria-label={label} className="shrink-0 text-slate-500">
+    <span
+      role="img"
+      aria-label={muted ? t("micOff") : t("micOn")}
+      className={`shrink-0 ${MIC_TONE_CLASSES[state]}`}
+    >
       <svg
         viewBox="0 0 24 24"
         fill="none"
@@ -619,11 +612,21 @@ function MicOffIcon({ label }: { readonly label: string }) {
         aria-hidden="true"
         className="h-4 w-4"
       >
-        <line x1="2" y1="2" x2="22" y2="22" />
-        <path d="M9 9v2a3 3 0 0 0 5.12 2.12M15 9.34V5a3 3 0 0 0-5.94-.6" />
-        <path d="M17 16.95A7 7 0 0 1 5 12v-2m14 0v2a7 7 0 0 1-.11 1.23" />
-        <line x1="12" y1="19" x2="12" y2="22" />
-        <line x1="8" y1="23" x2="16" y2="23" />
+        {muted ? (
+          <>
+            <line x1="2" y1="2" x2="22" y2="22" />
+            <path d="M9 9v2a3 3 0 0 0 5.12 2.12M15 9.34V5a3 3 0 0 0-5.94-.6" />
+            <path d="M17 16.95A7 7 0 0 1 5 12v-2m14 0v2a7 7 0 0 1-.11 1.23" />
+            <line x1="12" y1="19" x2="12" y2="22" />
+            <line x1="8" y1="23" x2="16" y2="23" />
+          </>
+        ) : (
+          <>
+            <rect x="9" y="2" width="6" height="12" rx="3" />
+            <path d="M5 11a7 7 0 0 0 14 0" />
+            <line x1="12" y1="18" x2="12" y2="22" />
+          </>
+        )}
       </svg>
     </span>
   );

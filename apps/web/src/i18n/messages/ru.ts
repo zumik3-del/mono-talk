@@ -22,6 +22,9 @@ export const ruMessages: Messages = {
   profileRoleAdmin: "Администратор",
   profileRoleRider: "Участник",
   profileClose: "Закрыть",
+  profileJoinMuted: "Входить с выключенным микрофоном",
+  profileMicSensitivity: "Чувствительность микрофона",
+  profileMicSensitivityLevel: "Уровень {level} из {total}",
   loadingSession: "Проверяем сессию...",
   sessionError: "Не удалось проверить сессию.",
   retry: "Повторить",
@@ -97,7 +100,6 @@ export const ruMessages: Messages = {
   callYou: "вы",
   micOn: "Микрофон включён",
   micOff: "Микрофон выключен",
-  callNoParticipants: "Больше пока никого нет.",
   callScreenOffWarning:
     "Работа с выключенным экраном — по возможности. Если телефон приостановит микрофон, передача прекратится: по возможности держите экран включённым.",
   callWakeLockNote:

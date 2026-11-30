@@ -25,6 +25,9 @@ export const enMessages = {
   profileRoleAdmin: "Admin",
   profileRoleRider: "Rider",
   profileClose: "Close",
+  profileJoinMuted: "Join with the microphone muted",
+  profileMicSensitivity: "Microphone sensitivity",
+  profileMicSensitivityLevel: "Level {level} of {total}",
   loadingSession: "Checking your session...",
   sessionError: "Could not check the session.",
   retry: "Retry",
@@ -100,7 +103,6 @@ export const enMessages = {
   callYou: "you",
   micOn: "Microphone on",
   micOff: "Microphone off",
-  callNoParticipants: "Nobody else is here yet.",
   callScreenOffWarning:
     "Screen-off operation is best effort. If the phone suspends the microphone, transmission stops - keep the screen on if you can.",
   callWakeLockNote:

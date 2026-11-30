@@ -1,4 +1,8 @@
-import { VAD_WINDOW_MS } from "./constants";
+import {
+  VAD_CLOSE_THRESHOLD_DBFS,
+  VAD_OPEN_THRESHOLD_DBFS,
+  VAD_WINDOW_MS,
+} from "./constants";
 import { EnergyGate, rmsToDbfs } from "./gate";
 
 /**
@@ -9,6 +13,10 @@ import { EnergyGate, rmsToDbfs } from "./gate";
  * throttled there, worklet frames are not. The analysis window is one Opus
  * frame (20 ms). The worklet is a thin wrapper over {@link EnergyGate}; all
  * threshold logic is unit-tested in `gate.ts`.
+ *
+ * The node is created once per join with the device sensitivity in
+ * `processorOptions`; a missing option falls back to the fixed production
+ * thresholds.
  */
 
 // AudioWorkletGlobalScope globals, absent from the DOM typings.
@@ -45,10 +53,53 @@ const WINDOW_SAMPLES = Math.max(
   Math.round((sampleRate * VAD_WINDOW_MS) / 1_000),
 );
 
+function thresholdOr(value: unknown, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+}
+
+/** `AudioWorkletNode` passes its `processorOptions` through this shape. */
+function readProcessorOptions(options: unknown): {
+  openThresholdDbfs: number;
+  closeThresholdDbfs: number;
+} {
+  if (typeof options !== "object" || options === null) {
+    return {
+      openThresholdDbfs: VAD_OPEN_THRESHOLD_DBFS,
+      closeThresholdDbfs: VAD_CLOSE_THRESHOLD_DBFS,
+    };
+  }
+  const candidate = (options as { processorOptions?: unknown }).processorOptions;
+  if (typeof candidate !== "object" || candidate === null) {
+    return {
+      openThresholdDbfs: VAD_OPEN_THRESHOLD_DBFS,
+      closeThresholdDbfs: VAD_CLOSE_THRESHOLD_DBFS,
+    };
+  }
+  const processorOptions = candidate as {
+    openThresholdDbfs?: unknown;
+    closeThresholdDbfs?: unknown;
+  };
+  return {
+    openThresholdDbfs: thresholdOr(
+      processorOptions.openThresholdDbfs,
+      VAD_OPEN_THRESHOLD_DBFS,
+    ),
+    closeThresholdDbfs: thresholdOr(
+      processorOptions.closeThresholdDbfs,
+      VAD_CLOSE_THRESHOLD_DBFS,
+    ),
+  };
+}
+
 export class VadProcessor extends AudioWorkletProcessor {
-  private readonly gate = new EnergyGate();
+  private readonly gate: EnergyGate;
   private sumSquares = 0;
   private sampleCount = 0;
+
+  constructor(options?: unknown) {
+    super();
+    this.gate = new EnergyGate(readProcessorOptions(options));
+  }
 
   override process(inputs: Float32Array[][]): boolean {
     const channel = inputs[0]?.[0];

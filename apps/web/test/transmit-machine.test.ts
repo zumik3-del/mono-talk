@@ -865,3 +865,84 @@ describe("safety properties", () => {
     expect(h.calls).toContain("mute");
   });
 });
+
+/**
+ * `closeThresholdDbfs` from #2830: the machine's cap re-arm must follow the
+ * configured sensitivity (7 dB below the open threshold). The default keeps
+ * the fixed production close threshold.
+ */
+describe("configurable close threshold", () => {
+  function machineWith(closeThresholdDbfs?: number) {
+    const calls: string[] = [];
+    let now = 0;
+    const machine = new TransmitMachine({
+      actions: {
+        muteTrack: () => {
+          calls.push("mute");
+        },
+        unmuteTrack: () => {
+          calls.push("unmute");
+        },
+        cue: () => {
+          calls.push("cue");
+        },
+      },
+      now: () => now,
+      closeThresholdDbfs,
+    });
+    return {
+      machine,
+      calls,
+      setNow: (value: number) => {
+        now = value;
+      },
+    };
+  }
+
+  function cappedAt(h: ReturnType<typeof machineWith>, rmsDb: number) {
+    h.machine.dispatch({ type: "vad:speech", at: 0 });
+    expect(h.machine.state).toBe("Open");
+    h.machine.dispatch({
+      type: "vad:tick",
+      rmsDb,
+      at: MAX_CONTINUOUS_TRANSMIT_MS,
+    });
+    expect(h.machine.state).toBe("Capped");
+    return MAX_CONTINUOUS_TRANSMIT_MS;
+  }
+
+  test("the default threshold counts -50 dBFS as silence for the re-arm", () => {
+    const h = machineWith();
+    const cappedAtMs = cappedAt(h, -50);
+
+    h.machine.dispatch({ type: "vad:tick", rmsDb: -50, at: cappedAtMs + CAP_REARM_MS - 1 });
+    expect(h.machine.state).toBe("Capped");
+    h.machine.dispatch({ type: "vad:tick", rmsDb: -50, at: cappedAtMs + CAP_REARM_MS });
+    expect(h.machine.state).toBe("Armed");
+  });
+
+  test("the most sensitive step keeps -50 dBFS above its close threshold", () => {
+    const h = machineWith(-53);
+    const cappedAtMs = cappedAt(h, -50);
+
+    // -50 dBFS is above -53: it never starts the 2 s silence window.
+    for (let offset = 500; offset <= 4_000; offset += 500) {
+      h.machine.dispatch({
+        type: "vad:tick",
+        rmsDb: -50,
+        at: cappedAtMs + offset,
+      });
+      expect(h.machine.state).toBe("Capped");
+    }
+
+    // A clearly quiet frame (-55, below -53) re-arms as usual.
+    const quietAt = cappedAtMs + 5_000;
+    h.machine.dispatch({ type: "vad:tick", rmsDb: -55, at: quietAt });
+    h.machine.dispatch({
+      type: "vad:tick",
+      rmsDb: -55,
+      at: quietAt + CAP_REARM_MS,
+    });
+    expect(h.machine.state).toBe("Armed");
+  });
+});
