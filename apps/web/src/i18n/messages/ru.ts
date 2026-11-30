@@ -3,11 +3,9 @@ import type { Messages } from "./en";
 /** Russian message dictionary; keys mirror en.ts exactly. */
 export const ruMessages: Messages = {
   appName: "Mono Talk",
-  tagline: "Рация для групповых покатушек",
+  tagline: "Голос без рук для групповых покатушек",
   languageLabel: "Язык",
   switchTo: "Переключить язык на {language}",
-  pttLabel: "Нажми и говори",
-  pttHint: "Голос ещё не подключён — это каркас приложения.",
   healthTitle: "Статус API",
   healthLoading: "Проверяем API...",
   healthError: "API недоступен",
@@ -17,12 +15,12 @@ export const ruMessages: Messages = {
   healthUptime: "Время работы",
   uptimeSeconds: "{seconds} с",
   uptimeWithMinutes: "{minutes} мин {seconds} с",
-  footerNote: "Каркас: комнаты и звук ещё впереди.",
+  footerNote: "Голос без рук для групповых покатушек.",
 
   signedInAs: "Вы вошли как {email}",
   logout: "Выйти",
   navAdmin: "Админ",
-  navHome: "Домой",
+  navHome: "Комнаты",
   loadingSession: "Проверяем сессию...",
   sessionError: "Не удалось проверить сессию.",
   retry: "Повторить",
@@ -70,6 +68,74 @@ export const ruMessages: Messages = {
   adminLoadError: "Не удалось загрузить данные админки.",
   adminActionError: "Действие не выполнено. Попробуйте ещё раз.",
   adminEmptyUsers: "Пока никто не входил.",
+
+  roomsTitle: "Комнаты",
+  roomsSubtitle: "Зайдите в открытую комнату или создайте новую.",
+  roomsEmpty: "Открытых комнат пока нет. Создайте первую.",
+  roomsLoadError: "Не удалось загрузить комнаты.",
+  roomsOnline: "{active} из {capacity} в эфире",
+  roomCreateTitle: "Создать комнату",
+  roomCreateLabel: "Название комнаты",
+  roomCreatePlaceholder: "Воскресная покатушка",
+  roomCreateButton: "Создать комнату",
+  roomCreateError: "Не удалось создать комнату.",
+  roomJoin: "Открыть",
+
+  roomPrejoinBack: "К комнатам",
+  roomPrejoinTitle: "Готовы войти?",
+  roomPrejoinSubtitle:
+    "Микрофон закрыт, пока вы не заговорите. Держать ничего не нужно.",
+  roomPrejoinJoin: "Войти в комнату",
+  roomPrejoinRoster: "Участники",
+  roomPrejoinEmptyRoster: "Здесь пока никого нет.",
+  roomPrejoinMicNote:
+    "Браузер запросит микрофон при входе. Гарнитура настоятельно рекомендуется.",
+  roomLoadError: "Не удалось загрузить комнату.",
+  roomClosed: "Эта комната закрыта.",
+
+  callConnecting: "Входим...",
+  callTalking: "Говорите",
+  callListening: "Слушаем",
+  callAutoMuted: "Автозакрыто",
+  callMuted: "Без звука",
+  callReconnecting: "Переподключаемся...",
+  callError: "Проблема с микрофоном",
+  callSuspended: "Пауза",
+  callMute: "Выключить микрофон",
+  callUnmute: "Включить микрофон",
+  callLeave: "Выйти",
+  callParticipants: "Участники",
+  callYou: "вы",
+  callNoParticipants: "Больше пока никого нет.",
+  callScreenOffWarning:
+    "Работа с выключенным экраном — по возможности. Если телефон приостановит микрофон, передача прекратится: по возможности держите экран включённым.",
+  callWakeLockNote:
+    "В этом браузере нет блокировки экрана. Держите экран включённым, иначе система может приостановить микрофон.",
+  callReconnectBanner:
+    "Связь потеряна. Переподключение ({attempt}/{max})...",
+  callReconnectFailed:
+    "Не удалось переподключиться после нескольких попыток. Проверьте сеть.",
+  callRetry: "Повторить",
+  callDuplicate: "Эта комната открыта на другом устройстве.",
+  callDuplicateHint: "В звонке может быть только одно устройство на участника.",
+  callRemoved: "Вас больше нет в этой комнате.",
+  callRemovedHint: "Комната закрыта или владелец удалил вас.",
+  callLeft: "Вы вышли из комнаты.",
+  callPermissionTitle: "Микрофон заблокирован",
+  callPermissionHint:
+    "Разрешите доступ к микрофону для этого сайта и попробуйте войти снова.",
+  callDeviceTitle: "Микрофон недоступен",
+  callDeviceHint:
+    "Микрофон отключён или занят. Подключите его и попробуйте снова.",
+  callUnsupportedTitle: "Звук здесь не поддерживается",
+  callUnsupportedHint:
+    "Этот браузер не может запустить голосовой конвейер. Используйте Chrome на Android или Chromium на компьютере.",
+  callAudioBlocked: "Нажмите, чтобы включить звук.",
+  callEnableAudio: "Включить звук",
+
+  participantsOne: "{count} участник",
+  participantsFew: "{count} участника",
+  participantsMany: "{count} участников",
 
   "errors.VALIDATION_FAILED": "Проверьте введённые данные.",
   "errors.UNAUTHENTICATED": "Войдите, чтобы продолжить.",

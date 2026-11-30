@@ -18,11 +18,11 @@ export default defineConfig({
       manifest: {
         name: "Mono Talk",
         short_name: "Mono Talk",
-        description: "Push-to-talk voice for group rides",
+        description: "Hands-free voice for group rides",
         lang: "ru",
         start_url: "/",
         scope: "/",
-        display: "standalone",
+        display: "browser",
         orientation: "portrait",
         background_color: "#0f172a",
         theme_color: "#0f172a",

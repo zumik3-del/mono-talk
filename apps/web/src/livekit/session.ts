@@ -1,0 +1,612 @@
+import {
+  AudioPresets,
+  ConnectionState,
+  DisconnectReason,
+  Room,
+  RoomEvent,
+  LocalAudioTrack,
+  Track,
+  TrackEvent,
+  type Participant as LiveKitParticipant,
+  type RoomConnectOptions,
+  type TrackPublishOptions,
+} from "livekit-client";
+import type { ErrorCode, JoinResponse, MeResponse } from "@mono-talk/shared";
+import { ApiRequestError } from "../api/client";
+import { joinRoom, leaveRoom } from "../api/rooms";
+import { TransmitController } from "../transmit/controller";
+import { OPUS_MAX_BITRATE, TOKEN_REFRESH_LEAD_MS } from "../transmit/constants";
+import { reconnectDelay, RECONNECT_MAX_ATTEMPTS } from "./reconnect";
+
+/**
+ * One hands-free call (design §8.3, §8.5, §8.7, §9).
+ *
+ * Owns the LiveKit `Room`, the single published-muted mic track, the transmit
+ * controller and the reconnect loop. React subscribes to the snapshot; it
+ * never drives media directly.
+ */
+
+export type CallPhase =
+  | "prejoin"
+  | "connecting"
+  | "connected"
+  | "reconnecting"
+  | "reconnectFailed"
+  | "duplicate"
+  | "removed"
+  | "error"
+  | "left";
+
+export interface ParticipantView {
+  readonly identity: string;
+  readonly name: string;
+  readonly pictureUrl: string | null;
+  readonly isSpeaking: boolean;
+  readonly isLocal: boolean;
+}
+
+export interface CallSnapshot {
+  readonly phase: CallPhase;
+  readonly participants: readonly ParticipantView[];
+  readonly reconnectAttempt: number;
+  readonly reconnectMaxAttempts: number;
+  readonly errorCode: ErrorCode | null;
+  readonly audioBlocked: boolean;
+}
+
+export interface CallSessionDependencies {
+  readonly joinRoom: (roomId: string) => Promise<JoinResponse>;
+  readonly leaveRoom: (roomId: string) => Promise<void>;
+  readonly random?: () => number;
+}
+
+const CAPTURE_CONSTRAINTS: MediaTrackConstraints = {
+  channelCount: { ideal: 1 },
+  sampleRate: { ideal: 48_000 },
+  echoCancellation: true,
+  noiseSuppression: true,
+  autoGainControl: true,
+  // `latency` is a capture constraint in the WebRTC spec but is missing from
+  // this TypeScript DOM lib version.
+  ...({ latency: { ideal: 0.01 } } as MediaTrackConstraints),
+};
+
+const PUBLISH_OPTIONS: TrackPublishOptions = {
+  source: Track.Source.Microphone,
+  audioPreset: { ...AudioPresets.speech, maxBitrate: OPUS_MAX_BITRATE },
+  dtx: true,
+  red: true,
+  forceStereo: false,
+  simulcast: false,
+};
+
+const CONNECT_OPTIONS: RoomConnectOptions = {
+  autoSubscribe: true,
+};
+
+type Listener = () => void;
+
+function defaultDependencies(): CallSessionDependencies {
+  return { joinRoom, leaveRoom };
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+function parsePicture(metadata: string | undefined): string | null {
+  if (metadata === undefined) {
+    return null;
+  }
+  try {
+    const parsed: unknown = JSON.parse(metadata);
+    if (typeof parsed !== "object" || parsed === null) {
+      return null;
+    }
+    const pictureUrl = (parsed as { pictureUrl?: unknown }).pictureUrl;
+    return typeof pictureUrl === "string" ? pictureUrl : null;
+  } catch {
+    return null;
+  }
+}
+
+function isPermissionError(error: unknown): boolean {
+  return (
+    error instanceof DOMException &&
+    (error.name === "NotAllowedError" || error.name === "SecurityError")
+  );
+}
+
+export class CallSession {
+  readonly controller: TransmitController;
+  readonly room: Room;
+
+  private readonly roomId: string;
+  private readonly me: MeResponse;
+  private readonly deps: CallSessionDependencies;
+  private readonly listeners = new Set<Listener>();
+
+  private micTrack: LocalAudioTrack | null = null;
+  private rawStream: MediaStream | null = null;
+  private refreshTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Fresh JWT kept for the next reconnect (design §8.7). */
+  private token: string | null = null;
+  private url: string | null = null;
+  private tokenExpiresAt = 0;
+
+  private leaving = false;
+  private joining = false;
+  private reconnecting = false;
+  private reconnectAttempt = 0;
+  private snapshot: CallSnapshot;
+  private phase: CallPhase = "prejoin";
+  private errorCode: ErrorCode | null = null;
+
+  constructor(roomId: string, me: MeResponse, deps: CallSessionDependencies = defaultDependencies()) {
+    this.roomId = roomId;
+    this.me = me;
+    this.deps = deps;
+    this.controller = new TransmitController();
+    this.snapshot = {
+      phase: "prejoin",
+      participants: [],
+      reconnectAttempt: 0,
+      reconnectMaxAttempts: RECONNECT_MAX_ATTEMPTS,
+      errorCode: null,
+      audioBlocked: false,
+    };
+
+    this.room = new Room({
+      adaptiveStream: false,
+      dynacast: false,
+      stopLocalTrackOnUnpublish: true,
+      disconnectOnPageLeave: true,
+      audioCaptureDefaults: CAPTURE_CONSTRAINTS,
+      publishDefaults: {
+        audioPreset: { ...AudioPresets.speech, maxBitrate: OPUS_MAX_BITRATE },
+        dtx: true,
+        red: true,
+        forceStereo: false,
+        simulcast: false,
+      },
+    });
+
+    this.bindRoomEvents();
+  }
+
+  getSnapshot = (): CallSnapshot => this.snapshot;
+
+  subscribe = (listener: Listener): (() => void) => {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  };
+
+  /**
+   * Joins the room. The first call must come from the Join click: `startAudio`
+   * runs synchronously before the first `await` so Android Chrome unlocks
+   * playback (design §8.5).
+   */
+  async join(): Promise<void> {
+    if (this.joining || this.phase === "connected") {
+      return;
+    }
+    this.joining = true;
+    this.leaving = false;
+    this.errorCode = null;
+    this.setPhase("connecting");
+    void this.room.startAudio();
+    this.controller.prepare();
+
+    try {
+      const response = await this.deps.joinRoom(this.roomId);
+      this.applyJoinResponse(response);
+      await this.room.connect(response.url, response.token, CONNECT_OPTIONS);
+      await this.publishMutedMic();
+      this.controller.notifyTrackAcquired();
+      this.setPhase("connected");
+    } catch (error) {
+      this.handleJoinError(error);
+    } finally {
+      this.joining = false;
+    }
+  }
+
+  /** Retries after a permission/device error or an exhausted reconnect. */
+  async retry(): Promise<void> {
+    if (this.room.state === ConnectionState.Connected) {
+      try {
+        await this.publishMutedMic();
+        this.controller.notifyTrackAcquired();
+        this.errorCode = null;
+        this.setPhase("connected");
+      } catch (error) {
+        this.handleJoinError(error);
+      }
+      return;
+    }
+    if (this.phase === "reconnectFailed") {
+      this.reconnectAttempt = 0;
+      await this.reconnectLoop();
+      return;
+    }
+    await this.join();
+  }
+
+  /** Leaves the call and records the roster update (best effort). */
+  async leave(): Promise<void> {
+    this.leaving = true;
+    this.reconnectAttempt = 0;
+    this.clearRefreshTimer();
+    this.teardownMic();
+    await this.controller.stop();
+    try {
+      await this.room.disconnect();
+    } catch {
+      // The socket may already be gone.
+    }
+    try {
+      await this.deps.leaveRoom(this.roomId);
+    } catch {
+      // Leaving is a UX action; a failed roster write must not trap the rider.
+    }
+    this.setPhase("left");
+  }
+
+  /** Releases resources without calling the leave endpoint (unmount). */
+  async dispose(): Promise<void> {
+    this.leaving = true;
+    this.clearRefreshTimer();
+    this.teardownMic();
+    await this.controller.stop();
+    try {
+      await this.room.dispose();
+    } catch {
+      // Already gone.
+    }
+  }
+
+  private bindRoomEvents(): void {
+    this.room
+      .on(RoomEvent.Connected, () => {
+        void this.room.startAudio();
+        // `join()` and the reconnect loop publish the mic first and then set
+        // the phase, so the in-call UI never appears without a live track.
+      })
+      .on(RoomEvent.Reconnecting, () => {
+        this.controller.notifyDisconnected();
+        this.setPhase("reconnecting");
+      })
+      .on(RoomEvent.SignalReconnecting, () => {
+        this.controller.notifyDisconnected();
+        this.setPhase("reconnecting");
+      })
+      .on(RoomEvent.Reconnected, () => {
+        this.reconnectAttempt = 0;
+        this.controller.notifyReconnected();
+        this.setPhase("connected");
+      })
+      .on(RoomEvent.Disconnected, (reason?: DisconnectReason) => {
+        void this.handleDisconnected(reason);
+      })
+      .on(RoomEvent.ParticipantConnected, () => {
+        this.refreshParticipants();
+      })
+      .on(RoomEvent.ParticipantDisconnected, () => {
+        this.refreshParticipants();
+      })
+      .on(RoomEvent.ActiveSpeakersChanged, () => {
+        this.refreshParticipants();
+      })
+      .on(RoomEvent.TrackMuted, () => {
+        this.refreshParticipants();
+      })
+      .on(RoomEvent.TrackUnmuted, () => {
+        this.refreshParticipants();
+      })
+      .on(RoomEvent.AudioPlaybackStatusChanged, () => {
+        this.emit();
+      })
+      .on(RoomEvent.MediaDevicesError, () => {
+        this.controller.notifyDeviceLost();
+      });
+  }
+
+  private async handleDisconnected(reason?: DisconnectReason): Promise<void> {
+    if (this.leaving) {
+      return;
+    }
+    this.controller.notifyDisconnected();
+    this.clearRefreshTimer();
+
+    if (reason === DisconnectReason.DUPLICATE_IDENTITY) {
+      this.teardownMic();
+      await this.controller.stop();
+      this.setPhase("duplicate");
+      return;
+    }
+    if (
+      reason === DisconnectReason.PARTICIPANT_REMOVED ||
+      reason === DisconnectReason.ROOM_DELETED
+    ) {
+      this.teardownMic();
+      await this.controller.stop();
+      this.setPhase("removed");
+      return;
+    }
+    await this.reconnectLoop();
+  }
+
+  private async reconnectLoop(): Promise<void> {
+    if (this.reconnecting || this.leaving) {
+      return;
+    }
+    this.reconnecting = true;
+    try {
+      for (let attempt = 0; attempt < RECONNECT_MAX_ATTEMPTS; attempt += 1) {
+        this.reconnectAttempt = attempt + 1;
+        this.setPhase("reconnecting");
+        await delay(reconnectDelay(attempt, this.deps.random));
+        if (this.leaving) {
+          return;
+        }
+        try {
+          try {
+            this.applyJoinResponse(await this.deps.joinRoom(this.roomId));
+          } catch (error) {
+            if (
+              error instanceof ApiRequestError &&
+              (error.code === "ROOM_FULL" || error.code === "ROOM_CLOSED")
+            ) {
+              this.errorCode = error.code;
+              continue;
+            }
+            // The last proactively refreshed JWT is still valid; use it
+            // instead of failing the whole attempt.
+            if (
+              this.token === null ||
+              this.url === null ||
+              Date.now() >= this.tokenExpiresAt - 60_000
+            ) {
+              continue;
+            }
+          }
+          if (this.token === null || this.url === null) {
+            continue;
+          }
+          await this.room.connect(this.url, this.token, CONNECT_OPTIONS);
+          await this.publishMutedMic();
+          this.reconnectAttempt = 0;
+          this.errorCode = null;
+          // Restores the pre-reconnect latch; never opens the mic on its own.
+          this.controller.notifyReconnected();
+          this.setPhase("connected");
+          return;
+        } catch (error) {
+          console.error("reconnect attempt failed", error);
+        }
+      }
+      this.setPhase("reconnectFailed");
+    } finally {
+      this.reconnecting = false;
+    }
+  }
+
+  private async publishMutedMic(): Promise<void> {
+    this.teardownMic();
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: CAPTURE_CONSTRAINTS,
+      });
+    } catch (error) {
+      if (isPermissionError(error)) {
+        this.controller.notifyPermissionDenied();
+      } else {
+        this.controller.notifyDeviceLost();
+      }
+      throw error;
+    }
+
+    const rawTrack = stream.getAudioTracks()[0];
+    if (rawTrack === undefined) {
+      this.controller.notifyDeviceLost();
+      throw new Error("microphone capture returned no audio track");
+    }
+    this.rawStream = stream;
+
+    try {
+      // The VAD analyses the raw capture; the published track comes from a
+      // separate Web Audio branch, so muting the publication (which disables
+      // its track) does not starve the detector.
+      const publishMediaTrack = await this.controller.start(rawTrack);
+      if (publishMediaTrack === null) {
+        throw new Error("could not build the publish track");
+      }
+
+      const track = new LocalAudioTrack(
+        publishMediaTrack,
+        CAPTURE_CONSTRAINTS,
+        true,
+      );
+      // Published muted: permission is requested once, in the join gesture and
+      // the gate is armed with zero capture latency (design §8.4).
+      await track.mute();
+      this.micTrack = track;
+      track.on(TrackEvent.Muted, this.onTrackMuted);
+      track.on(TrackEvent.Unmuted, this.onTrackUnmuted);
+      rawTrack.addEventListener("ended", this.onTrackEnded);
+
+      await this.room.localParticipant.publishTrack(track, PUBLISH_OPTIONS);
+      this.controller.attachTrack(track);
+    } catch (error) {
+      this.teardownMic();
+      throw error;
+    }
+  }
+
+  private teardownMic(): void {
+    const track = this.micTrack;
+    this.micTrack = null;
+    if (track !== null) {
+      track.off(TrackEvent.Muted, this.onTrackMuted);
+      track.off(TrackEvent.Unmuted, this.onTrackUnmuted);
+      track.stop();
+    }
+    const raw = this.rawStream;
+    this.rawStream = null;
+    if (raw !== null) {
+      for (const mediaTrack of raw.getTracks()) {
+        mediaTrack.removeEventListener("ended", this.onTrackEnded);
+        mediaTrack.stop();
+      }
+    }
+    this.controller.detachTrack();
+  }
+
+  private readonly onTrackMuted = (): void => {
+    this.controller.notifyExternalMute();
+  };
+
+  private readonly onTrackUnmuted = (): void => {
+    this.controller.notifyExternalUnmute();
+  };
+
+  private readonly onTrackEnded = (): void => {
+    this.controller.notifyDeviceLost();
+  };
+
+  private scheduleTokenRefresh(expiresAt: string): void {
+    this.clearRefreshTimer();
+    const delayMs =
+      Date.parse(expiresAt) - Date.now() - TOKEN_REFRESH_LEAD_MS;
+    if (!Number.isFinite(delayMs)) {
+      return;
+    }
+    this.refreshTimer = setTimeout(
+      () => {
+        void this.refreshToken();
+      },
+      Math.max(0, delayMs),
+    );
+  }
+
+  private async refreshToken(): Promise<void> {
+    if (this.leaving) {
+      return;
+    }
+    try {
+      this.applyJoinResponse(await this.deps.joinRoom(this.roomId));
+    } catch {
+      // A stale refresh is retried on the next reconnect; the live call is
+      // unaffected because the token is validated at connect.
+    }
+  }
+
+  private applyJoinResponse(response: JoinResponse): void {
+    this.token = response.token;
+    this.url = response.url;
+    this.tokenExpiresAt = Date.parse(response.expiresAt);
+    this.scheduleTokenRefresh(response.expiresAt);
+  }
+
+  private clearRefreshTimer(): void {
+    if (this.refreshTimer !== null) {
+      clearTimeout(this.refreshTimer);
+      this.refreshTimer = null;
+    }
+  }
+
+  private handleJoinError(error: unknown): void {
+    this.clearRefreshTimer();
+    if (error instanceof ApiRequestError) {
+      this.errorCode = error.code;
+      this.setPhase(error.code === "ROOM_FULL" ? "prejoin" : "error");
+      return;
+    }
+    if (isPermissionError(error)) {
+      this.controller.notifyPermissionDenied();
+    }
+    this.setPhase("error");
+  }
+
+  private setPhase(phase: CallPhase): void {
+    if (this.phase === phase) {
+      this.emit();
+      return;
+    }
+    this.phase = phase;
+    this.refreshParticipants();
+  }
+
+  private refreshParticipants(): void {
+    this.emit(this.buildParticipants());
+  }
+
+  private buildParticipants(): ParticipantView[] {
+    const speakers = new Set(
+      this.room.activeSpeakers.map((speaker) => speaker.identity),
+    );
+    const local = this.room.localParticipant;
+    const result: ParticipantView[] = [
+      {
+        identity: local.identity.length > 0 ? local.identity : this.me.user.id,
+        name:
+          local.name !== undefined && local.name.length > 0
+            ? local.name
+            : this.me.user.name,
+        pictureUrl: this.me.user.pictureUrl,
+        isSpeaking: speakers.has(local.identity),
+        isLocal: true,
+      },
+    ];
+    for (const participant of this.room.remoteParticipants.values()) {
+      result.push(this.toView(participant, speakers));
+    }
+    return result;
+  }
+
+  private toView(
+    participant: LiveKitParticipant,
+    speakers: ReadonlySet<string>,
+  ): ParticipantView {
+    return {
+      identity: participant.identity,
+      name:
+        participant.name !== undefined && participant.name.length > 0
+          ? participant.name
+          : participant.identity,
+      pictureUrl: parsePicture(participant.metadata),
+      isSpeaking: speakers.has(participant.identity),
+      isLocal: false,
+    };
+  }
+
+  private emit(participants?: ParticipantView[]): void {
+    const next: CallSnapshot = {
+      phase: this.phase,
+      participants: participants ?? this.snapshot.participants,
+      reconnectAttempt: this.reconnectAttempt,
+      reconnectMaxAttempts: RECONNECT_MAX_ATTEMPTS,
+      errorCode: this.errorCode,
+      audioBlocked: !this.room.canPlaybackAudio,
+    };
+    const previous = this.snapshot;
+    if (
+      previous.phase === next.phase &&
+      previous.participants === next.participants &&
+      previous.reconnectAttempt === next.reconnectAttempt &&
+      previous.errorCode === next.errorCode &&
+      previous.audioBlocked === next.audioBlocked
+    ) {
+      return;
+    }
+    this.snapshot = next;
+    for (const listener of this.listeners) {
+      listener();
+    }
+  }
+}
