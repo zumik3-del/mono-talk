@@ -27,6 +27,7 @@ import { createLogger, type Logger } from "../logging";
 import { OccupancyCache } from "./occupancy";
 import {
   isNotFound,
+  LiveKitTimeoutError,
   removeParticipantWithRetry,
   type LiveKitParticipant,
   type LiveKitService,
@@ -39,11 +40,14 @@ export {
   createLiveKitRevocationHook,
   createLiveKitService,
   createLiveKitWebhookVerifier,
+  REMOVE_PARTICIPANT_TIMEOUT_MS,
   removeParticipantWithRetry,
+  withRemoveParticipantDeadline,
 } from "./livekit";
 export type {
   LiveKitParticipant,
   LiveKitService,
+  LiveKitServiceOptions,
   LiveKitWebhookEvent,
   LiveKitWebhookVerifier,
 } from "./livekit";
@@ -311,6 +315,8 @@ export function roomsRoutes(deps: RoomsRoutesDependencies) {
           attempt,
           attempts,
           final,
+          // Same per-call deadline as the revocation hook (see livekit.ts).
+          timedOut: error instanceof LiveKitTimeoutError,
           error: error instanceof Error ? error.message : String(error),
         });
       },

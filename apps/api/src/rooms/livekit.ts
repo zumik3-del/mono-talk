@@ -55,7 +55,12 @@ export interface LiveKitService {
   /** Deletes the room and disconnects everyone; a missing room is not an error. */
   deleteRoom(roomId: string): Promise<void>;
   listParticipants(roomId: string): Promise<LiveKitParticipant[]>;
-  /** Removes one participant; a missing participant is not an error. */
+  /**
+   * Removes one participant; a missing participant is not an error.
+   *
+   * Each call carries a deadline (`REMOVE_PARTICIPANT_TIMEOUT_MS`), so a hung
+   * LiveKit cannot outlive the bounded retry that calls it.
+   */
   removeParticipant(roomId: string, identity: string): Promise<void>;
   mintToken(input: MintTokenInput): Promise<MintedToken>;
 }
@@ -91,6 +96,84 @@ const realSleep: SleepFn = (ms) =>
 /** Design §3.4: RemoveParticipant is retried three times, 1 s apart. */
 export const REMOVE_PARTICIPANT_MAX_ATTEMPTS = 3;
 export const REMOVE_PARTICIPANT_RETRY_DELAY_MS = 1_000;
+
+/**
+ * Per-call deadline for RemoveParticipant (reliability note on #2796).
+ *
+ * Without it a hung LiveKit call stretches the bounded retry to the gRPC
+ * default and an already-committed allowlist removal answers 504 at nginx's
+ * 30 s proxy timeout. Worst case with this deadline:
+ * `3 * 3 s + 2 * 1 s = 11 s`, well under the proxy timeout.
+ */
+export const REMOVE_PARTICIPANT_TIMEOUT_MS = 3_000;
+
+/** Raised when a LiveKit call exceeds its deadline; never carries secrets. */
+export class LiveKitTimeoutError extends Error {
+  readonly timeoutMs: number;
+
+  constructor(operation: string, timeoutMs: number) {
+    super(`${operation} timed out after ${timeoutMs} ms`);
+    this.name = "LiveKitTimeoutError";
+    this.timeoutMs = timeoutMs;
+  }
+}
+
+/**
+ * Races one LiveKit call against a deadline.
+ *
+ * The timer is cleared as soon as the race settles and is unref'd, so it never
+ * keeps the process alive; a call that settles after its deadline is ignored.
+ * A non-positive or non-finite deadline disables the guard.
+ */
+async function withDeadline<T>(
+  call: Promise<T>,
+  timeoutMs: number,
+  operation: string,
+): Promise<T> {
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    return call;
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      reject(new LiveKitTimeoutError(operation, timeoutMs));
+    }, timeoutMs);
+    (timer as { unref?: () => void }).unref?.();
+  });
+  try {
+    return await Promise.race([call, deadline]);
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+  }
+}
+
+/**
+ * Bounds every `removeParticipant` call of `livekit` by `timeoutMs`.
+ *
+ * Applied at the LiveKitService boundary, so the bounded retry, the webhook
+ * allowlist backstop and the kick route all share one deadline. Every other
+ * method is delegated unchanged. `timeoutMs` is injectable so tests exercise
+ * the deadline with a hanging fake instead of the wall clock.
+ */
+export function withRemoveParticipantDeadline(
+  livekit: LiveKitService,
+  timeoutMs: number = REMOVE_PARTICIPANT_TIMEOUT_MS,
+): LiveKitService {
+  return {
+    createRoom: (roomId) => livekit.createRoom(roomId),
+    deleteRoom: (roomId) => livekit.deleteRoom(roomId),
+    listParticipants: (roomId) => livekit.listParticipants(roomId),
+    removeParticipant: (roomId, identity) =>
+      withDeadline(
+        livekit.removeParticipant(roomId, identity),
+        timeoutMs,
+        "RemoveParticipant",
+      ),
+    mintToken: (input) => livekit.mintToken(input),
+  };
+}
 
 function errorCode(error: unknown): number | string | null {
   if (typeof error !== "object" || error === null) {
@@ -146,7 +229,9 @@ export interface RemoveParticipantRetryOptions {
  * Removes a participant, retrying a transient failure (design §3.4).
  *
  * The loop is bounded so a request never hangs: at most `attempts` calls and
- * `attempts - 1` waits. Returns false when every attempt failed; never throws.
+ * `attempts - 1` waits. A call that exceeds the service's per-call deadline
+ * rejects like any other failure, so a timed-out attempt counts as a failed
+ * attempt. Returns false when every attempt failed; never throws.
  */
 export async function removeParticipantWithRetry(
   livekit: LiveKitService,
@@ -182,9 +267,16 @@ function adminUrl(websocketUrl: string): string {
   return websocketUrl.replace(/^ws:/, "http:").replace(/^wss:/, "https:");
 }
 
+/** Test seam for the real adapter; production uses the compiled defaults. */
+export interface LiveKitServiceOptions {
+  /** Per-call RemoveParticipant deadline; defaults to 3 s. */
+  readonly removeParticipantTimeoutMs?: number;
+}
+
 /** Builds the real adapter, or null when LiveKit is not configured. */
 export function createLiveKitService(
   config: ApiConfig,
+  options: LiveKitServiceOptions = {},
 ): LiveKitService | null {
   const { url, apiKey, apiSecret } = config.livekit;
   if (url === null || apiKey === null || apiSecret === null) {
@@ -192,7 +284,7 @@ export function createLiveKitService(
   }
   const client = new RoomServiceClient(adminUrl(url), apiKey, apiSecret);
 
-  return {
+  const service: LiveKitService = {
     async createRoom(roomId) {
       try {
         await client.createRoom({
@@ -265,6 +357,11 @@ export function createLiveKitService(
       return { token: jwt, expiresAt: exp * 1_000 };
     },
   };
+
+  return withRemoveParticipantDeadline(
+    service,
+    options.removeParticipantTimeoutMs ?? REMOVE_PARTICIPANT_TIMEOUT_MS,
+  );
 }
 
 /** Minimal JWT payload decoder; avoids pulling a jose dependency into routes. */
@@ -312,6 +409,12 @@ export function createLiveKitWebhookVerifier(
  * are a roster member of. Best-effort by contract — a LiveKit failure must not
  * break the admin revocation that already deleted the sessions — but each
  * ejection is retried a bounded number of times before it is given up.
+ *
+ * Rooms are ejected concurrently: every ejection is independently bounded by
+ * the per-call deadline (3 attempts + 2 x 1 s spacing = 11 s worst case), so
+ * the hook's total time stays that bound no matter how many open rooms the
+ * user has. Serial ejection would multiply it by the room count and could push
+ * an already-committed admin action past nginx's 30 s proxy timeout.
  */
 export function createLiveKitRevocationHook(deps: {
   readonly db: BunSQLiteDatabase<typeof schema>;
@@ -336,41 +439,58 @@ export function createLiveKitRevocationHook(deps: {
         )
         .all();
 
-      for (const row of rows) {
+      async function ejectRoom(roomId: string): Promise<void> {
         const fields = (failure: RemoveParticipantFailure) => ({
-          roomId: row.roomId,
+          roomId,
           userId: target.userId,
           attempt: failure.attempt,
           attempts: failure.attempts,
+          // Deadline overruns are reported as failures, distinguishable from
+          // a LiveKit-reported error without logging any credential.
+          timedOut: failure.error instanceof LiveKitTimeoutError,
           error:
             failure.error instanceof Error
               ? failure.error.message
               : String(failure.error),
         });
 
-        await removeParticipantWithRetry(
-          deps.livekit,
-          row.roomId,
-          target.userId,
-          {
-            ...(deps.retryDelayMs === undefined
-              ? {}
-              : { delayMs: deps.retryDelayMs }),
-            ...(deps.sleep === undefined ? {} : { sleep: deps.sleep }),
-            onFailure: (failure) => {
-              deps.logger?.warn("rooms.revocation_attempt_failed", {
-                ...fields(failure),
-                final: failure.final,
-              });
-              if (failure.final) {
-                // All attempts failed: the revoked user may keep media-only
-                // access until the token TTL; surface it for the operator.
-                deps.logger?.warn("rooms.revocation_failed", fields(failure));
-              }
+        try {
+          await removeParticipantWithRetry(
+            deps.livekit,
+            roomId,
+            target.userId,
+            {
+              ...(deps.retryDelayMs === undefined
+                ? {}
+                : { delayMs: deps.retryDelayMs }),
+              ...(deps.sleep === undefined ? {} : { sleep: deps.sleep }),
+              onFailure: (failure) => {
+                deps.logger?.warn("rooms.revocation_attempt_failed", {
+                  ...fields(failure),
+                  final: failure.final,
+                });
+                if (failure.final) {
+                  // All attempts failed: the revoked user may keep media-only
+                  // access until the token TTL; surface it for the operator.
+                  deps.logger?.warn("rooms.revocation_failed", fields(failure));
+                }
+              },
             },
-          },
-        );
+          );
+        } catch (error) {
+          // The retry helper never throws; an injected service or logger could.
+          // Keep one room's surprise from rejecting the whole hook.
+          deps.logger?.warn("rooms.revocation_error", {
+            roomId,
+            userId: target.userId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
       }
+
+      // allSettled also swallows a rejection raised by the warning path itself,
+      // so the caller's 204 + audit semantics never depend on LiveKit.
+      await Promise.allSettled(rows.map((row) => ejectRoom(row.roomId)));
     },
   };
 }

@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import type { RoomSummary } from "@mono-talk/shared";
 import { LIVEKIT_WEBHOOK_PATH } from "../src/rooms";
+import type { LiveKitService } from "../src/rooms/livekit";
+import { withRemoveParticipantDeadline } from "../src/rooms/livekit";
 import {
   ADMIN_EMAIL,
   allow,
@@ -13,6 +15,7 @@ import {
 import {
   FakeLiveKit,
   FakeWebhookVerifier,
+  HangingLiveKit,
   createRoomAs,
   joinAs,
   memberRow,
@@ -39,10 +42,16 @@ interface HookSetup {
 
 async function setupFakeHook(
   verifier = new FakeWebhookVerifier(),
+  options: {
+    /** The fake the app ejects through; defaults to a healthy one. */
+    readonly livekit?: FakeLiveKit;
+    /** A bounded wrapper over `livekit`; the app uses it when given. */
+    readonly bound?: LiveKitService;
+  } = {},
 ): Promise<HookSetup> {
-  const livekit = new FakeLiveKit();
+  const livekit = options.livekit ?? new FakeLiveKit();
   const h = createHarness({
-    rooms: { livekit, webhookVerifier: verifier },
+    rooms: { livekit: options.bound ?? livekit, webhookVerifier: verifier },
     csrfExemptPaths: [LIVEKIT_WEBHOOK_PATH],
   });
   allow(h, "rider@example.com");
@@ -293,6 +302,45 @@ describe("LiveKit webhook events", () => {
       expect(livekit.removed).toEqual([
         { roomId, identity: strangerId },
       ]);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  test("the allowlist backstop ejects under the same per-call deadline", async () => {
+    // A hung LiveKit: only the shared boundary deadline ends the ejection, so
+    // the webhook still answers instead of hanging on RemoveParticipant.
+    const hanging = new HangingLiveKit();
+    const backstopTimeoutMs = 20;
+    const verifier = new FakeWebhookVerifier();
+    const { h, memberId, roomId } = await setupFakeHook(verifier, {
+      livekit: hanging,
+      bound: withRemoveParticipantDeadline(hanging, backstopTimeoutMs),
+    });
+    try {
+      disallow(h, "rider@example.com");
+      verifier.event = {
+        id: "evt-hung-1",
+        type: "participant_joined",
+        roomId,
+        participantIdentity: memberId,
+      };
+      const body = webhookBody({ id: "evt-hung-1", type: "participant_joined" });
+
+      const started = performance.now();
+      const response = await postWebhook(h, body, "Bearer webhook");
+      const elapsed = performance.now() - started;
+
+      expect(response.status).toBe(200);
+      // Same bounded retry as the revocation hook: 3 deadline hits, 1 s apart.
+      expect(hanging.attempts).toBe(3);
+      expect(hanging.removed).toEqual([
+        { roomId, identity: memberId },
+        { roomId, identity: memberId },
+        { roomId, identity: memberId },
+      ]);
+      expect(elapsed).toBeLessThan(3 * backstopTimeoutMs + 3_000);
+      expect(webhookEventCount(h)).toBe(1);
     } finally {
       h.cleanup();
     }

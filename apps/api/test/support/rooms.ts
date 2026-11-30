@@ -73,6 +73,24 @@ export class FakeLiveKit implements LiveKitService {
   }
 }
 
+/**
+ * FakeLiveKit whose RemoveParticipant never settles: a hung LiveKit call that
+ * only the boundary deadline can end. Wrap it with
+ * `withRemoveParticipantDeadline` and a small `timeoutMs` in tests.
+ */
+export class HangingLiveKit extends FakeLiveKit {
+  attempts = 0;
+
+  override removeParticipant(
+    roomId: string,
+    identity: string,
+  ): Promise<void> {
+    this.attempts += 1;
+    this.removed.push({ roomId, identity });
+    return new Promise<void>(() => {});
+  }
+}
+
 export class FakeWebhookVerifier implements LiveKitWebhookVerifier {
   event: LiveKitWebhookEvent = {
     id: "evt-default",
