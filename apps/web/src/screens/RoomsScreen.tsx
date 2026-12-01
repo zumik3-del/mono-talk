@@ -7,8 +7,7 @@ import {
   type RoomSummary,
 } from "@mono-talk/shared";
 import { ApiRequestError, isAuthFailure } from "../api/client";
-import { createRoom, fetchRooms } from "../api/rooms";
-import * as roomsApi from "../api/rooms";
+import { createRoom, fetchRooms, renameRoom } from "../api/rooms";
 import { AppHeader } from "../components/AppHeader";
 import { errorMessageKey, useI18n, type MessageKey } from "../i18n";
 import { unlockAudio } from "../transmit/audioUnlock";
@@ -138,7 +137,7 @@ export function RoomsScreen({ me, onLogout, onNavigate }: RoomsScreenProps) {
       setRenameBusy(true);
       setRenameErrorKey(null);
       try {
-        const updated = await roomsApi.renameRoom(renameTarget.id, trimmed);
+        const updated = await renameRoom(renameTarget.id, trimmed);
         setRooms((current) =>
           current === null
             ? current
