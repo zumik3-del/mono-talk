@@ -365,6 +365,17 @@ function onlySession(): CallSession {
   return only;
 }
 
+/**
+ * The local rider's mic intent as the session snapshot carries it. Reading it
+ * (instead of the rendered icon) is how a test can tell a repainted roster row
+ * from one that follows the live transmit latch.
+ */
+function localMicIntent(): boolean | undefined {
+  return onlySession()
+    .getSnapshot()
+    .participants.find((participant) => participant.isLocal)?.isMutedByUser;
+}
+
 function participantRows(): HTMLLIElement[] {
   return Array.from(
     container.querySelectorAll<HTMLLIElement>(
@@ -737,6 +748,62 @@ describe("in-call riders list: remote mic state", () => {
     await vad({ at: 0, speech: true });
     expect(micOf(rowOf("Rider")).tone).toBe("text-mic-speaking");
     expect(micOf(rowOf("Mira")).tone).toBe("text-mic-muted");
+  });
+});
+
+describe("in-call riders list: the local row reads the live latch", () => {
+  test("a tap repaints the local row with the roster stale, the remote row keeps its attribute", async () => {
+    await render();
+    await settle();
+    const remote = new FakeRemoteParticipant("remote-1", "Mira", {
+      mic: "muted",
+    });
+    await connectRemote(remote);
+    expect(micOf(rowOf("Rider")).tone).toBe("text-mic-silent");
+    expect(micOf(rowOf("Mira")).tone).toBe("text-mic-muted");
+
+    // Freeze the roster rebuild: a tap must show at once even when nothing has
+    // repainted the participant views yet, which is exactly what the local row
+    // must not depend on (#2874). A roster refresh would repaint both rows, so
+    // with it disabled only the live transmit snapshot can move the icon.
+    patchPrototype(
+      CallSessionClass,
+      "refreshParticipants",
+      function (this: CallSession): void {},
+    );
+    try {
+      await act(async () => {
+        onlySession().controller.requestMute();
+      });
+
+      // Guard: the roster really is stale, so the row below cannot be right by
+      // accident from a repainted participant view.
+      expect(localMicIntent()).toBe(false);
+      expect(onlySession().controller.getSnapshot().isMuted).toBe(true);
+
+      const muted = micOf(rowOf("Rider"));
+      expect(muted.label).toBe("Microphone off");
+      expect(muted.tone).toBe("text-mic-muted");
+      expect(muted.crossed).toBe(true);
+      expect(muted.plain).toBe(false);
+
+      // The remote row still reads its participant attribute, not the local
+      // latch, so the two rows stay independent derivations.
+      expect(micOf(rowOf("Mira")).label).toBe("Microphone off");
+      expect(micOf(rowOf("Mira")).tone).toBe("text-mic-muted");
+
+      // The opposite tap repaints the local row from the same stale roster.
+      await act(async () => {
+        onlySession().controller.requestUnmute();
+      });
+      expect(localMicIntent()).toBe(false);
+      expect(onlySession().controller.getSnapshot().isMuted).toBe(false);
+      expect(micOf(rowOf("Rider")).tone).toBe("text-mic-silent");
+      expect(micOf(rowOf("Rider")).crossed).toBe(false);
+      expect(micOf(rowOf("Mira")).tone).toBe("text-mic-muted");
+    } finally {
+      restores.pop()?.();
+    }
   });
 });
 
