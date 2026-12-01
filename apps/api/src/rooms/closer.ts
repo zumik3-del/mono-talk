@@ -8,7 +8,11 @@ import { writeAudit } from "../auth/audit";
 import { rooms } from "../db/schema";
 import type * as schema from "../db/schema";
 import { silentLogger, type Logger } from "../logging";
-import { LiveKitTimeoutError, type LiveKitService } from "./livekit";
+import {
+  isNotFound,
+  LiveKitTimeoutError,
+  type LiveKitService,
+} from "./livekit";
 import type { OccupancyCache } from "./occupancy";
 
 type Database = BunSQLiteDatabase<typeof schema>;
@@ -104,13 +108,16 @@ export async function closeIdleRooms(
         await verifiedLiveKit.listParticipants(candidate.id)
       ).length;
     } catch (error) {
-      counters.unverifiable += 1;
-      logger.warn("rooms.idle_verify_unavailable", {
-        roomId: candidate.id,
-        timedOut: error instanceof LiveKitTimeoutError,
-        error: error instanceof Error ? error.message : String(error),
-      });
-      return;
+      if (!isNotFound(error)) {
+        counters.unverifiable += 1;
+        logger.warn("rooms.idle_verify_unavailable", {
+          roomId: candidate.id,
+          timedOut: error instanceof LiveKitTimeoutError,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return;
+      }
+      participantCount = 0;
     }
 
     if (participantCount > 0) {
@@ -153,10 +160,6 @@ export async function closeIdleRooms(
     }
 
     const observedEmptyAt = candidate.emptyAt;
-    if (observedEmptyAt.getTime() > cutoff) {
-      return;
-    }
-
     const closed = db.transaction((tx) => {
       const updated = tx
         .update(rooms)

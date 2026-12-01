@@ -583,10 +583,15 @@ export function roomsRoutes(deps: RoomsRoutesDependencies) {
 
       const now = deps.clock.now();
       db.transaction((tx) => {
-        tx.update(rooms)
+        const closed = tx
+          .update(rooms)
           .set({ closedAt: new Date(now), updatedAt: new Date(now) })
-          .where(eq(rooms.id, room.id))
-          .run();
+          .where(and(eq(rooms.id, room.id), isNull(rooms.closedAt)))
+          .returning({ id: rooms.id })
+          .all();
+        if (closed.length === 0) {
+          return;
+        }
         tx.update(roomMembers)
           .set({ removedAt: new Date(now), removedByUserId: user.id })
           .where(
