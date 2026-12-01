@@ -530,9 +530,13 @@ function InCall({
                 {call.participants.map((participant) => {
                   // One derivation for both rows: the manual mute is intent and
                   // wins over the speaking state, which for the local rider is
-                  // the gate and for a remote rider the active-speaker set.
+                  // the gate and for a remote rider the active-speaker set. The
+                  // local row reads the live transmit latch, so it never lags
+                  // the button by a roster refresh (#2874).
                   const micState = micStateOf(
-                    participant.isMutedByUser,
+                    participant.isLocal
+                      ? transmit.isMuted
+                      : participant.isMutedByUser,
                     participant.isLocal
                       ? transmit.isTransmitting
                       : participant.isSpeaking,
