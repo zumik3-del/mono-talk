@@ -14,6 +14,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { Room, RoomEvent, type RemoteParticipant } from "livekit-client";
 import type { JoinResponse, MeResponse } from "@mono-talk/shared";
 import type { CallSession } from "../src/livekit/session";
+import { createRoomsApiMock, resetRoomsApi, roomsApi } from "./support/rooms-api";
 
 /**
  * The wire is stubbed exactly like room-screen.test.tsx (no LiveKit server in a
@@ -36,8 +37,6 @@ Bun.plugin({
   },
 });
 
-let joinCalls = 0;
-
 function joinResponse(): JoinResponse {
   return {
     token: "e2e-token",
@@ -46,6 +45,7 @@ function joinResponse(): JoinResponse {
     room: {
       id: "room-1",
       name: "Sunday ride",
+      kind: "event",
       ownerUserId: "user-1",
       memberCount: 3,
       activeCount: 1,
@@ -56,20 +56,7 @@ function joinResponse(): JoinResponse {
   };
 }
 
-mock.module("../src/api/rooms", () => ({
-  fetchRooms: async () => [],
-  createRoom: async () => {
-    throw new Error("createRoom must not be called");
-  },
-  fetchRoom: async () => {
-    throw new Error("fetchRoom must not be called");
-  },
-  joinRoom: async () => {
-    joinCalls += 1;
-    return joinResponse();
-  },
-  leaveRoom: async () => undefined,
-}));
+mock.module("../src/api/rooms", createRoomsApiMock);
 
 class FakeRemoteParticipant {
   isSpeaking = false;
@@ -294,7 +281,8 @@ let root: Root | null;
 
 beforeEach(() => {
   sessions.length = 0;
-  joinCalls = 0;
+  resetRoomsApi();
+  roomsApi.joinResult = joinResponse;
   workletNodes.length = 0;
   globalThis.localStorage.setItem("mono-talk.locale", "en");
   container = document.createElement("div");

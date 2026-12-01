@@ -39,6 +39,7 @@ function expectValid(schema: TSchema, value: unknown): void {
 const ROOM: RoomSummary = {
   id: "01JBROOM000000000000000000",
   name: "Sunday ride",
+  kind: "event",
   ownerUserId: "01JBUSER000000000000000000",
   memberCount: 3,
   activeCount: null,

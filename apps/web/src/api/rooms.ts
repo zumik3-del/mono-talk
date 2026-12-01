@@ -1,6 +1,7 @@
 import type {
   CreateRoomRequest,
   JoinResponse,
+  RenameRoomRequest,
   RoomDetail,
   RoomSummary,
 } from "@mono-talk/shared";
@@ -16,6 +17,17 @@ export function createRoom(name: string): Promise<RoomSummary> {
   const body: CreateRoomRequest = { name };
   return apiFetch<RoomSummary>("/rooms", {
     method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+export function renameRoom(
+  roomId: string,
+  name: string,
+): Promise<RoomSummary> {
+  const body: RenameRoomRequest = { name };
+  return apiFetch<RoomSummary>(`/rooms/${encodeURIComponent(roomId)}`, {
+    method: "PATCH",
     body: JSON.stringify(body),
   });
 }

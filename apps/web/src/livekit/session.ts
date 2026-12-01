@@ -538,12 +538,15 @@ export class CallSession {
               await this.handleAuthFailure(error);
               return;
             }
-            if (
-              error instanceof ApiRequestError &&
-              (error.code === "ROOM_FULL" || error.code === "ROOM_CLOSED")
-            ) {
-              this.errorCode = error.code;
-              continue;
+            if (error instanceof ApiRequestError) {
+              if (error.code === "ROOM_CLOSED") {
+                await this.handleRoomClosed();
+                return;
+              }
+              if (error.code === "ROOM_FULL") {
+                this.errorCode = error.code;
+                continue;
+              }
             }
             // The last proactively refreshed JWT is still valid; use it
             // instead of failing the whole attempt.
@@ -641,6 +644,24 @@ export class CallSession {
     } catch {
       // The socket may already be gone.
     }
+    if (!this.isCurrent(generation)) {
+      return;
+    }
+    this.setPhase("error");
+  }
+
+  private async handleRoomClosed(): Promise<void> {
+    this.errorCode = "ROOM_CLOSED";
+    this.reconnectAttempt = 0;
+    this.clearRefreshTimer();
+    this.clearMicRetryTimer();
+    this.generation += 1;
+    const generation = this.generation;
+    await this.teardownMic();
+    if (!this.isCurrent(generation)) {
+      return;
+    }
+    await this.controller.stop();
     if (!this.isCurrent(generation)) {
       return;
     }

@@ -2,8 +2,18 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, tes
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { act, createElement, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import type { MeResponse, RoomSummary } from "@mono-talk/shared";
+import {
+  ROOM_NAME_MAX_LENGTH,
+  ROOM_NAME_MIN_LENGTH,
+  type MeResponse,
+  type RoomSummary,
+} from "@mono-talk/shared";
 import { ApiRequestError } from "../src/api/client";
+import {
+  createRoomsApiMock,
+  resetRoomsApi,
+  roomsApi as state,
+} from "./support/rooms-api";
 
 /**
  * The room list after #2821/#2825 and the primitive adoption of #2851: the whole
@@ -15,30 +25,7 @@ import { ApiRequestError } from "../src/api/client";
  * assertions below fail against it.
  */
 
-/** Mutable per-test answer for the mocked `/rooms` client module. */
-const state: { rooms: RoomSummary[]; error: unknown; fetchCalls: number } = {
-  rooms: [],
-  error: null,
-  fetchCalls: 0,
-};
-
-mock.module("../src/api/rooms", () => ({
-  fetchRooms: (): Promise<RoomSummary[]> => {
-    state.fetchCalls += 1;
-    if (state.error !== null) {
-      return Promise.reject(state.error);
-    }
-    return Promise.resolve(state.rooms);
-  },
-  createRoom: (): Promise<never> =>
-    Promise.reject(new Error("createRoom must not be called")),
-  fetchRoom: (): Promise<never> =>
-    Promise.reject(new Error("fetchRoom must not be called")),
-  joinRoom: (): Promise<never> =>
-    Promise.reject(new Error("joinRoom must not be called")),
-  leaveRoom: (): Promise<never> =>
-    Promise.reject(new Error("leaveRoom must not be called")),
-}));
+mock.module("../src/api/rooms", createRoomsApiMock);
 
 type RoomsScreenModule = typeof import("../src/screens/RoomsScreen");
 type I18nModule = typeof import("../src/i18n");
@@ -77,6 +64,7 @@ function room(overrides: Partial<RoomSummary> = {}): RoomSummary {
   return {
     id: "room-1",
     name: "Sunday ride",
+    kind: "event",
     ownerUserId: "user-1",
     // activeCount differs from memberCount: the card must show 1/15, not 3/15.
     memberCount: 3,
@@ -92,10 +80,14 @@ let root: Root | null;
 let navigations: string[];
 let logouts: number;
 
+const ADMIN: MeResponse = {
+  user: { ...ME.user, isAdmin: true },
+  session: ME.session,
+};
+
 beforeEach(() => {
+  resetRoomsApi();
   state.rooms = [room()];
-  state.error = null;
-  state.fetchCalls = 0;
   navigations = [];
   logouts = 0;
   globalThis.localStorage.setItem("mono-talk.locale", "en");
@@ -114,12 +106,12 @@ afterEach(async () => {
   container.remove();
 });
 
-async function render(): Promise<void> {
+async function render(me: MeResponse = ME): Promise<void> {
   const element: ReactElement = createElement(
     I18nProvider,
     null,
     createElement(RoomsScreen, {
-      me: ME,
+      me,
       onLogout: () => {
         logouts += 1;
       },
@@ -411,3 +403,203 @@ describe("RoomsScreen create-room form (#2828, hidden-label FormField since #285
   });
 });
 
+function setNative(input: HTMLInputElement, value: string): void {
+  const descriptor = Object.getOwnPropertyDescriptor(
+    globalThis.HTMLInputElement.prototype,
+    "value",
+  );
+  const setter = descriptor?.set;
+  if (setter === undefined) {
+    throw new Error("HTMLInputElement.value has no setter");
+  }
+  setter.call(input, value);
+}
+
+function renameTrigger(roomId: string): HTMLButtonElement | null {
+  return container.querySelector<HTMLButtonElement>(
+    `[data-testid="room-${roomId}-rename"]`,
+  );
+}
+
+function renameInput(): HTMLInputElement | null {
+  return container.querySelector<HTMLInputElement>(
+    '[data-testid="room-rename-input"]',
+  );
+}
+
+async function openRename(roomId: string): Promise<HTMLInputElement> {
+  await click(renameTrigger(roomId) as HTMLButtonElement);
+  const input = renameInput();
+  if (input === null) {
+    throw new Error("the rename dialog must open");
+  }
+  return input;
+}
+
+async function submitRename(
+  input: HTMLInputElement,
+  name: string,
+): Promise<void> {
+  setNative(input, name);
+  for (const type of ["focusin", "input", "change"] as const) {
+    await act(async () => {
+      input.dispatchEvent(
+        new globalThis.window.Event(type, {
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+  }
+  await act(async () => {
+    input.dispatchEvent(
+      new globalThis.window.KeyboardEvent("keyup", {
+        bubbles: true,
+        cancelable: true,
+        key: "ArrowRight",
+      }),
+    );
+  });
+  const form = input.closest("form");
+  await act(async () => {
+    form?.dispatchEvent(
+      new globalThis.window.Event("submit", {
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  });
+}
+
+function renderedRoomIds(): string[] {
+  return [
+    ...container.querySelectorAll('[data-testid$="-active"]'),
+  ].map((element) =>
+    (element.getAttribute("data-testid") ?? "").slice(
+      "room-".length,
+      -"-active".length,
+    ),
+  );
+}
+
+describe("RoomsScreen main room", () => {
+  test("the main badge marks only the main room", async () => {
+    state.rooms = [
+      room({ id: "main-1", name: "Stand", kind: "main" }),
+      room({ id: "event-1", name: "Sunday ride" }),
+    ];
+    await render();
+
+    const badge = container.querySelector('[data-testid="room-main-1-main"]');
+    expect(badge).not.toBeNull();
+    expect(badge?.textContent).toBe("Main");
+    expect(container.querySelector('[data-testid="room-event-1-main"]')).toBeNull();
+    expect(card("event-1")?.textContent).not.toContain("Main");
+  });
+
+  test("the Russian badge reads «Главная»", async () => {
+    globalThis.localStorage.setItem("mono-talk.locale", "ru");
+    state.rooms = [room({ id: "main-1", name: "Stand", kind: "main" })];
+    await render();
+
+    expect(
+      container.querySelector('[data-testid="room-main-1-main"]')?.textContent,
+    ).toBe("Главная");
+  });
+
+  test("renders the payload order as received, without re-sorting", async () => {
+    state.rooms = [
+      room({ id: "zulu", name: "Zulu" }),
+      room({ id: "main-1", name: "Stand", kind: "main" }),
+      room({ id: "alpha", name: "Alpha" }),
+    ];
+    await render();
+
+    expect(renderedRoomIds()).toEqual(["zulu", "main-1", "alpha"]);
+  });
+
+  test("only an admin sees a rename control, and only on the main room", async () => {
+    state.rooms = [
+      room({ id: "main-1", name: "Stand", kind: "main" }),
+      room({ id: "event-1", name: "Sunday ride" }),
+    ];
+    await render();
+
+    expect(renameTrigger("main-1")).toBeNull();
+    expect(renameTrigger("event-1")).toBeNull();
+
+    if (root !== null) {
+      const mounted = root;
+      await act(async () => {
+        mounted.unmount();
+      });
+    }
+    await render(ADMIN);
+
+    expect(renameTrigger("main-1")).not.toBeNull();
+    expect(renameTrigger("event-1")).toBeNull();
+  });
+
+  test("renaming the main room targets the row id and replaces it in place", async () => {
+    const main = room({
+      id: "room/1 main",
+      name: "Stand",
+      kind: "main",
+      activeCount: 4,
+    });
+    state.rooms = [main, room({ id: "event-1", name: "Sunday ride" })];
+    state.renameResult = { ...main, name: "Night ride" };
+    await render(ADMIN);
+
+    const input = await openRename("room/1 main");
+    expect(input.value).toBe("Stand");
+    await submitRename(input, "Night ride");
+
+    expect(state.renameCalls).toEqual([
+      { roomId: "room/1 main", name: "Night ride" },
+    ]);
+    expect(card("room/1 main")?.textContent).toContain("Night ride");
+    expect(card("room/1 main")?.textContent).not.toContain("Stand");
+    expect(card("event-1")?.textContent).toContain("Sunday ride");
+    expect(renderedRoomIds()).toEqual(["room/1 main", "event-1"]);
+    expect(state.fetchCalls).toBe(1);
+    expect(container.querySelector('[data-testid="room-rename-dialog"]')).toBeNull();
+  });
+
+  test("the rename field carries the shared name bounds", async () => {
+    state.rooms = [room({ id: "main-1", name: "Stand", kind: "main" })];
+    await render(ADMIN);
+
+    const input = await openRename("main-1");
+    expect(input.getAttribute("minlength")).toBe(String(ROOM_NAME_MIN_LENGTH));
+    expect(input.getAttribute("maxlength")).toBe(String(ROOM_NAME_MAX_LENGTH));
+    expect(input.hasAttribute("required")).toBe(true);
+  });
+
+  test("a whitespace-only rename is refused by the screen", async () => {
+    state.rooms = [room({ id: "main-1", name: "Stand", kind: "main" })];
+    await render(ADMIN);
+
+    const input = await openRename("main-1");
+    await submitRename(input, "   ");
+
+    expect(state.renameCalls).toEqual([]);
+    expect(container.querySelector('[data-testid="room-rename-dialog"]')).not.toBeNull();
+  });
+
+  test("a failed rename keeps the dialog open with the mapped error", async () => {
+    state.rooms = [room({ id: "main-1", name: "Stand", kind: "main" })];
+    state.renameError = new ApiRequestError("forbidden", 403, "FORBIDDEN");
+    await render(ADMIN);
+
+    const input = await openRename("main-1");
+    await submitRename(input, "Night ride");
+
+    expect(state.renameCalls).toEqual([
+      { roomId: "main-1", name: "Night ride" },
+    ]);
+    expect(container.querySelector('[data-testid="room-rename-dialog"]')).not.toBeNull();
+    expect(container.textContent).toContain("You are not allowed to do that.");
+    expect(card("main-1")?.textContent).toContain("Stand");
+  });
+});

@@ -71,6 +71,7 @@ export interface LiveKitWebhookEvent {
   readonly type: string;
   readonly roomId: string | null;
   readonly participantIdentity: string | null;
+  readonly participantCount: number | null;
 }
 
 export interface LiveKitWebhookVerifier {
@@ -445,6 +446,7 @@ export function createLiveKitWebhookVerifier(
         type: event.event,
         roomId: event.room?.name ?? null,
         participantIdentity: event.participant?.identity ?? null,
+        participantCount: event.room?.numParticipants ?? null,
       };
     },
   };

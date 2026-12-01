@@ -33,9 +33,30 @@ import {
  * the suites never open a socket or need a LiveKit server (design §12.1).
  */
 
+export function liveKitTwirpError(input: {
+  code: string;
+  status: number;
+  message: string;
+}): Error {
+  return Object.assign(new Error(input.message), {
+    code: input.code,
+    status: input.status,
+  });
+}
+
+export function liveKitNotFoundError(roomId: string): Error {
+  return liveKitTwirpError({
+    code: "not_found",
+    status: 404,
+    message: `room ${roomId} does not exist`,
+  });
+}
+
 export class FakeLiveKit implements LiveKitService {
   /** Participants returned by the next `listParticipants` call. */
   participants: LiveKitParticipant[] = [];
+  readonly participantsByRoom = new Map<string, LiveKitParticipant[]>();
+  readonly failures = new Map<string, Error>();
   readonly created: string[] = [];
   readonly deleted: string[] = [];
   readonly listed: string[] = [];
@@ -54,7 +75,12 @@ export class FakeLiveKit implements LiveKitService {
 
   async listParticipants(roomId: string): Promise<LiveKitParticipant[]> {
     this.listed.push(roomId);
-    return this.participants.map((participant) => ({ ...participant }));
+    const failure = this.failures.get(roomId);
+    if (failure !== undefined) {
+      throw failure;
+    }
+    const participants = this.participantsByRoom.get(roomId) ?? this.participants;
+    return participants.map((participant) => ({ ...participant }));
   }
 
   async removeParticipant(roomId: string, identity: string): Promise<void> {
@@ -97,6 +123,7 @@ export class FakeWebhookVerifier implements LiveKitWebhookVerifier {
     type: "track_published",
     roomId: null,
     participantIdentity: null,
+    participantCount: null,
   };
   /** When set, only these authorization headers are accepted. */
   accepted: Set<string> | null = null;

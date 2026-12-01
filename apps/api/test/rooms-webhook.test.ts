@@ -225,6 +225,7 @@ describe("LiveKit webhook events", () => {
         type: "participant_joined",
         roomId,
         participantIdentity: memberId,
+        participantCount: null,
       };
       h.clock.advance(2_000);
 
@@ -263,6 +264,7 @@ describe("LiveKit webhook events", () => {
         type: "room_finished",
         roomId,
         participantIdentity: null,
+        participantCount: null,
       };
       const body = webhookBody({ id: "evt-finished-1", type: "room_finished" });
       const response = await postWebhook(h, body, "Bearer webhook");
@@ -292,6 +294,7 @@ describe("LiveKit webhook events", () => {
         type: "participant_joined",
         roomId,
         participantIdentity: strangerId,
+        participantCount: null,
       };
       const body = webhookBody({
         id: "evt-stranger-1",
@@ -324,6 +327,7 @@ describe("LiveKit webhook events", () => {
         type: "participant_joined",
         roomId,
         participantIdentity: memberId,
+        participantCount: null,
       };
       const body = webhookBody({ id: "evt-hung-1", type: "participant_joined" });
 

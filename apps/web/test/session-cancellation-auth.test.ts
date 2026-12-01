@@ -204,6 +204,7 @@ function joinResponse(
     room: {
       id: "room-1",
       name: "Ride",
+      kind: "event",
       ownerUserId: "user-1",
       memberCount: 1,
       activeCount: 1,
@@ -776,29 +777,70 @@ test("ROOM_CLOSED at join lands in the error phase with its code", async () => {
   await harness.session.dispose();
 });
 
-test("a ROOM_FULL/ROOM_CLOSED reconnect keeps retrying and can reconnect", async () => {
-  for (const code of ["ROOM_FULL", "ROOM_CLOSED"] as const) {
-    const harness = createHarness({
-      joinRoom: (call) => {
-        if (call === 2) {
-          return Promise.reject(new ApiRequestError("retry", 409, code));
-        }
-        return Promise.resolve(joinResponse());
-      },
-    });
+test("a ROOM_FULL reconnect keeps retrying and can reconnect", async () => {
+  const harness = createHarness({
+    joinRoom: (call) => {
+      if (call === 2) {
+        return Promise.reject(
+          new ApiRequestError("retry", 409, "ROOM_FULL"),
+        );
+      }
+      return Promise.resolve(joinResponse());
+    },
+  });
 
-    await harness.session.join();
-    harness.session.room.emit(RoomEvent.Disconnected);
+  await harness.session.join();
+  harness.session.room.emit(RoomEvent.Disconnected);
 
-    // Attempt 1 fails with the room code, attempt 2 succeeds on the cached
-    // token; the loop must neither stop nor surface an error phase.
-    await waitFor(() => harness.publishCalls.length === 2, 3_000);
-    expect(harness.session.getSnapshot().phase).toBe("connected");
-    expect(harness.joinRoomCalls()).toBe(3);
-    expect(harness.publications()).toHaveLength(1);
-    expect(harness.session.getSnapshot().errorCode).toBeNull();
-    expect(rejections).toHaveLength(0);
+  await waitFor(() => harness.publishCalls.length === 2, 3_000);
+  expect(harness.session.getSnapshot().phase).toBe("connected");
+  expect(harness.joinRoomCalls()).toBe(3);
+  expect(harness.publications()).toHaveLength(1);
+  expect(harness.session.getSnapshot().errorCode).toBeNull();
+  expect(rejections).toHaveLength(0);
 
-    await harness.session.dispose();
+  await harness.session.dispose();
+});
+
+test("a ROOM_CLOSED reconnect is terminal: error phase, mic torn down, no second join", async () => {
+  const harness = createHarness({
+    joinRoom: (call) => {
+      if (call === 2) {
+        return Promise.reject(
+          new ApiRequestError("closed", 409, "ROOM_CLOSED"),
+        );
+      }
+      return Promise.resolve(joinResponse());
+    },
+  });
+
+  await harness.session.join();
+  expect(harness.publishCalls).toHaveLength(1);
+
+  harness.session.room.emit(RoomEvent.Disconnected);
+  await waitFor(
+    () => harness.session.getSnapshot().phase === "error",
+    3_000,
+  );
+
+  expect(harness.session.getSnapshot().errorCode).toBe("ROOM_CLOSED");
+  expect(harness.joinRoomCalls()).toBe(2);
+  expect(harness.publishCalls).toHaveLength(1);
+  expect(harness.publications()).toHaveLength(0);
+  expect(harness.unpublishCalls).toHaveLength(1);
+  expect(controllerStopped(harness.session)).toBe(true);
+  const rawTracks = micStreams.flatMap((stream) => stream.tracks);
+  expect(rawTracks.length).toBeGreaterThan(0);
+  for (const track of rawTracks) {
+    expect(track.stopCount).toBeGreaterThan(0);
   }
+
+  await settled(600);
+  expect(harness.session.getSnapshot().phase).toBe("error");
+  expect(harness.session.getSnapshot().errorCode).toBe("ROOM_CLOSED");
+  expect(harness.joinRoomCalls()).toBe(2);
+  expect(harness.publishCalls).toHaveLength(1);
+  expect(rejections).toHaveLength(0);
+
+  await harness.session.dispose();
 });
