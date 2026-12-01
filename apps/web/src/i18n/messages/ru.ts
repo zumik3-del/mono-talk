@@ -82,6 +82,12 @@ export const ruMessages: Messages = {
   roomCreatePlaceholder: "Воскресная покатушка",
   roomCreateButton: "Создать комнату",
   roomCreateError: "Не удалось создать комнату.",
+  roomsMainBadge: "Главная",
+  roomRenameTitle: "Переименовать комнату",
+  roomRenameLabel: "Название комнаты",
+  roomRenameSave: "Сохранить",
+  roomRenameCancel: "Отмена",
+  roomRenameError: "Не удалось переименовать комнату.",
 
   roomLoadError: "Не удалось загрузить комнату.",
   roomClosed: "Эта комната закрыта.",

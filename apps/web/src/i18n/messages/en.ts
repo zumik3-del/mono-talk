@@ -85,6 +85,12 @@ export const enMessages = {
   roomCreatePlaceholder: "Sunday ride",
   roomCreateButton: "Create room",
   roomCreateError: "Could not create the room.",
+  roomsMainBadge: "Main",
+  roomRenameTitle: "Rename room",
+  roomRenameLabel: "Room name",
+  roomRenameSave: "Save",
+  roomRenameCancel: "Cancel",
+  roomRenameError: "Could not rename the room.",
 
   roomLoadError: "Could not load the room.",
   roomClosed: "This room is closed.",
