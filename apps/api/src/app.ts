@@ -26,6 +26,7 @@ import {
   createLiveKitWebhookVerifier,
   roomsRoutes,
   withLiveKitDeadlines,
+  type LiveKitService,
   type RoomsOverrides,
 } from "./rooms";
 
@@ -67,6 +68,29 @@ export interface AppDependencies {
    * from `config.logLevel`. Tests inject a capturing one.
    */
   readonly logger?: Logger;
+}
+
+const deadlineWrappedLiveKit: unique symbol = Symbol("deadlineWrappedLiveKit");
+
+type DeadlineWrappedLiveKit = LiveKitService & {
+  readonly [deadlineWrappedLiveKit]?: boolean;
+};
+
+export function resolveLiveKitService(
+  config: ApiConfig,
+  rooms?: Pick<RoomsOverrides, "livekit" | "livekitDeadlines">,
+): LiveKitService | null {
+  const resolved =
+    rooms?.livekit !== undefined ? rooms.livekit : createLiveKitService(config);
+  if (resolved === null) {
+    return null;
+  }
+  if ((resolved as DeadlineWrappedLiveKit)[deadlineWrappedLiveKit] === true) {
+    return resolved;
+  }
+  const wrapped = withLiveKitDeadlines(resolved, rooms?.livekitDeadlines ?? {});
+  Object.defineProperty(wrapped, deadlineWrappedLiveKit, { value: true });
+  return wrapped;
 }
 
 /** Maps Elysia's framework error codes onto the shared contract. */
@@ -113,19 +137,7 @@ export function createApp(deps: AppDependencies) {
   const clock = deps.auth?.clock ?? systemClock;
   // `rooms`-supplied values win even when null, so a test can disable LiveKit
   // explicitly while the config still carries keys.
-  const resolvedLivekit =
-    deps.rooms?.livekit !== undefined
-      ? deps.rooms.livekit
-      : createLiveKitService(deps.config);
-  // Bound every LiveKit call once, here: the real adapter and an injected test
-  // fake are bounded alike, and the revocation hook shares the same instance.
-  const livekit =
-    resolvedLivekit === null
-      ? null
-      : withLiveKitDeadlines(
-          resolvedLivekit,
-          deps.rooms?.livekitDeadlines ?? {},
-        );
+  const livekit = resolveLiveKitService(deps.config, deps.rooms);
   const webhookVerifier =
     deps.rooms?.webhookVerifier !== undefined
       ? deps.rooms.webhookVerifier

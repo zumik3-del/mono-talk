@@ -105,6 +105,12 @@ const systemTimers: RetentionTimers = {
     clearInterval(handle as ReturnType<typeof setInterval>),
 };
 
+export interface RetentionAsyncJob {
+  readonly name: string;
+  readonly intervalMs: number;
+  readonly run: (now: number) => Promise<number>;
+}
+
 export interface RetentionSchedulerOptions {
   /** Injected clock; defaults to `Date.now`. */
   readonly now?: () => number;
@@ -112,6 +118,7 @@ export interface RetentionSchedulerOptions {
   readonly timers?: RetentionTimers;
   /** Injected logger; defaults to a level-filtered JSON logger. */
   readonly logger?: Logger;
+  readonly asyncJobs?: readonly RetentionAsyncJob[];
 }
 
 export interface RetentionScheduler {
@@ -183,13 +190,42 @@ export function startRetentionSweeps(
     }, job.intervalMs),
   );
 
+  const asyncHandles = (options.asyncJobs ?? []).map((job) => {
+    let inFlight = false;
+    return timers.setInterval(() => {
+      if (inFlight) {
+        return;
+      }
+      inFlight = true;
+      void Promise.resolve()
+        .then(() => job.run(now()))
+        .then((processed) => {
+          if (processed > 0) {
+            logger.info("retention.sweep", {
+              job: job.name,
+              processed,
+            });
+          }
+        })
+        .catch((error) => {
+          logger.error("retention.sweep_failed", {
+            job: job.name,
+            error,
+          });
+        })
+        .finally(() => {
+          inFlight = false;
+        });
+    }, job.intervalMs);
+  });
+
   return {
     stop: () => {
       if (stopped) {
         return;
       }
       stopped = true;
-      for (const handle of handles) {
+      for (const handle of [...handles, ...asyncHandles]) {
         timers.clearInterval(handle);
       }
     },

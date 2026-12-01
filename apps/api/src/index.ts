@@ -1,4 +1,5 @@
-import { createApp } from "./app";
+import { ROOM_IDLE_SWEEP_INTERVAL_MS } from "@mono-talk/shared";
+import { createApp, resolveLiveKitService } from "./app";
 import { ConfigError, loadConfig } from "./config";
 import type { ApiConfig } from "./config";
 import { ensureAdminBootstrap } from "./db/bootstrap";
@@ -7,6 +8,7 @@ import { ensureMainRoom, type MainRoomSeedResult } from "./db/main-room";
 import { startRetentionSweeps } from "./db/retention";
 import { createLogger } from "./logging";
 import { LIVEKIT_WEBHOOK_PATH } from "./rooms";
+import { closeIdleRooms } from "./rooms/closer";
 import { APP_VERSION } from "./version";
 
 function readConfigOrExit(): ApiConfig {
@@ -56,6 +58,7 @@ function main(): void {
   );
 
   let app: ReturnType<typeof createApp>;
+  const livekit = resolveLiveKitService(config);
   try {
     // The production guard lives in createApp: it refuses to start without
     // real LiveKit credentials or with the auth no-op revocation hook.
@@ -69,6 +72,7 @@ function main(): void {
       // The LiveKit callback is server-to-server and has no browser Origin;
       // the rooms plugin verifies the LiveKit signature itself (design §6.4).
       csrfExemptPaths: [LIVEKIT_WEBHOOK_PATH],
+      rooms: { livekit },
     });
   } catch (error) {
     if (error instanceof ConfigError) {
@@ -82,7 +86,24 @@ function main(): void {
   app.listen({ hostname: config.host, port: config.port });
   // Retention sweeps belong to the process entrypoint, never to createApp:
   // tests build the app and must not schedule background deletes.
-  const retention = startRetentionSweeps(database.db, { logger });
+  const retention = startRetentionSweeps(database.db, {
+    logger,
+    asyncJobs: [
+      {
+        name: "rooms.idle",
+        intervalMs: ROOM_IDLE_SWEEP_INTERVAL_MS,
+        run: async (now) =>
+          (
+            await closeIdleRooms({
+              db: database.db,
+              livekit,
+              now,
+              logger,
+            })
+          ).closed,
+      },
+    ],
+  });
   console.log(
     `[api] v${APP_VERSION} listening on http://${config.host}:${config.port}`,
   );
@@ -91,7 +112,15 @@ function main(): void {
     console.log(`[api] ${signal} received, shutting down`);
     retention.stop();
     void app.stop().then(() => {
-      database.close();
+      try {
+        database.close();
+      } catch (error) {
+        console.error(
+          `[api] database close failed: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      }
       process.exit(0);
     });
   };
