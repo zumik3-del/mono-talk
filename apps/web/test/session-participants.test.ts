@@ -228,6 +228,12 @@ class FakeRemoteParticipant {
 interface Harness {
   readonly session: Session;
   readonly publishCalls: LocalAudioTrack[];
+  /** Every `setAttributes` the session sent, in order (a copy per call). */
+  readonly attributeCalls: Record<string, string>[];
+}
+
+interface HarnessOptions {
+  readonly random?: () => number;
 }
 
 function emitRoomEvent(
@@ -242,10 +248,12 @@ function emitRoomEvent(
   ).emit(event, ...args);
 }
 
-function createHarness(): Harness {
+function createHarness(options: HarnessOptions = {}): Harness {
   const session = new CallSession("room-1", ME, {
     joinRoom: async () => joinResponse(),
     leaveRoom: async () => undefined,
+    // A deterministic backoff keeps the reconnect test fast.
+    random: options.random ?? (() => 0),
   });
 
   const room = session.room as unknown as {
@@ -320,15 +328,35 @@ function createHarness(): Harness {
     return undefined;
   };
   // The mute intent is a signal-layer update and there is no server here.
-  participant.setAttributes = async () => undefined;
+  // Record what the session sends, copying each patch so later mutations of
+  // the argument object cannot rewrite history.
+  const attributeCalls: Record<string, string>[] = [];
+  participant.setAttributes = async (attributes) => {
+    attributeCalls.push({ ...attributes });
+  };
 
-  return { session, publishCalls };
+  return { session, publishCalls, attributeCalls };
 }
 
-function settled(): Promise<void> {
+function settled(ms = 20): Promise<void> {
   return new Promise((resolve) => {
-    setTimeout(resolve, 20);
+    setTimeout(resolve, ms);
   });
+}
+
+/** Polls `predicate` until it holds or the deadline passes. */
+async function waitFor(
+  predicate: () => boolean,
+  timeoutMs = 2_000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) {
+      return;
+    }
+    await settled(10);
+  }
+  throw new Error("condition did not become true before the deadline");
 }
 
 interface ControllerInternals {
@@ -516,6 +544,99 @@ test("a remote rider's mic intent follows the mic participant attribute", async 
 
   // The local rider's row still follows its own latch.
   expect(localView(harness.session).isMutedByUser).toBe(false);
+
+  await harness.session.dispose();
+  expect(rejections).toHaveLength(0);
+});
+
+// ------------------------------------------ publishing the mic intent attribute
+
+test("only the mute latch publishes the mic attribute, never a VAD gate move", async () => {
+  const harness = createHarness();
+  await harness.session.join();
+
+  // A join publishes the current intent once, after connect.
+  expect(harness.attributeCalls).toEqual([{ mic: "on" }]);
+
+  // The whole gate cycle - speech, pause, hangover expiry, speech again - is
+  // transport, not a decision by the rider.
+  probe(harness.session, { at: 0, rmsDb: -20, speech: true });
+  await settled();
+  probe(harness.session, { at: 1_000, rmsDb: -120, silence: true });
+  await settled();
+  probe(harness.session, { at: 1_400, rmsDb: -120 });
+  await settled();
+  expect(machineOf(harness.session).state).toBe("Armed");
+  probe(harness.session, { at: 2_000, rmsDb: -20, speech: true });
+  await settled();
+  expect(harness.attributeCalls).toEqual([{ mic: "on" }]);
+
+  harness.session.controller.requestMute();
+  await settled();
+  expect(harness.attributeCalls).toEqual([{ mic: "on" }, { mic: "muted" }]);
+
+  // The change detector must not echo an unchanged intent.
+  harness.session.controller.requestMute();
+  await settled();
+  expect(harness.attributeCalls).toHaveLength(2);
+
+  harness.session.controller.requestUnmute();
+  await settled();
+  expect(harness.attributeCalls).toEqual([
+    { mic: "on" },
+    { mic: "muted" },
+    { mic: "on" },
+  ]);
+
+  await harness.session.dispose();
+  expect(rejections).toHaveLength(0);
+});
+
+test("a suspended link publishes nothing and keeps the previous intent", async () => {
+  const harness = createHarness();
+  await harness.session.join();
+  expect(harness.attributeCalls).toEqual([{ mic: "on" }]);
+
+  harness.session.room.emit(RoomEvent.Reconnecting);
+  await settled();
+  expect(machineOf(harness.session).state).toBe("Suspended");
+
+  // A latch change during the outage is held back: no attribute goes out and
+  // the frozen roster keeps showing the previous intent.
+  harness.session.controller.requestMute();
+  await settled();
+  expect(harness.attributeCalls).toEqual([{ mic: "on" }]);
+  expect(localView(harness.session).isMutedByUser).toBe(false);
+
+  // The reconnect restores the latch and publishes it.
+  harness.session.room.emit(RoomEvent.Reconnected);
+  await settled();
+  expect(machineOf(harness.session).state).toBe("ManualMuted");
+  expect(harness.attributeCalls).toEqual([{ mic: "on" }, { mic: "muted" }]);
+  expect(localView(harness.session).isMutedByUser).toBe(true);
+
+  await harness.session.dispose();
+  expect(rejections).toHaveLength(0);
+});
+
+test("a full reconnect republishes the unchanged latch after a fresh connect", async () => {
+  const harness = createHarness({ random: () => 0 });
+  await harness.session.join();
+  harness.session.controller.requestMute();
+  await settled();
+  expect(harness.attributeCalls).toEqual([{ mic: "on" }, { mic: "muted" }]);
+
+  // A fresh connection starts with an empty attribute map, so the intent is
+  // sent again even though it did not change.
+  harness.session.room.emit(RoomEvent.Disconnected);
+  await waitFor(() => harness.session.getSnapshot().phase === "connected");
+
+  expect(harness.attributeCalls).toEqual([
+    { mic: "on" },
+    { mic: "muted" },
+    { mic: "muted" },
+  ]);
+  expect(localView(harness.session).isMutedByUser).toBe(true);
 
   await harness.session.dispose();
   expect(rejections).toHaveLength(0);
