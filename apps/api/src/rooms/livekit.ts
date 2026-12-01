@@ -392,6 +392,9 @@ export function createLiveKitService(config: ApiConfig): LiveKitService | null {
         room: input.roomId,
         canPublish: true,
         canSubscribe: true,
+        // The client publishes the manual-mute intent as a participant
+        // attribute, out of band from the published track (#2869).
+        canUpdateOwnMetadata: true,
         canPublishData: false,
       });
       const jwt = await token.toJwt();

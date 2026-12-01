@@ -52,8 +52,11 @@ export interface ParticipantView {
   readonly pictureUrl: string | null;
   readonly isSpeaking: boolean;
   readonly isLocal: boolean;
-  /** Published microphone state the riders list renders as a mic icon. */
-  readonly microphoneEnabled: boolean;
+  /**
+   * The rider pressed Mute. Intent, never the published track's mute state: the
+   * hands-free gate mutes the publication after every pause (#2869).
+   */
+  readonly isMutedByUser: boolean;
 }
 
 export interface CallSnapshot {
@@ -96,6 +99,15 @@ const PUBLISH_OPTIONS: TrackPublishOptions = {
 const CONNECT_OPTIONS: RoomConnectOptions = {
   autoSubscribe: true,
 };
+
+/**
+ * Participant attribute carrying the manual-mute intent (#2869). The published
+ * track is muted by the hands-free gate after every pause, so a remote rider's
+ * publication cannot distinguish "silent" from "pressed Mute"; the intent
+ * travels out of band instead.
+ */
+const MIC_ATTRIBUTE = "mic";
+type MicIntent = "muted" | "on";
 
 type Listener = () => void;
 
@@ -170,6 +182,9 @@ export class CallSession {
   private phase: CallPhase = "prejoin";
   private errorCode: ErrorCode | null = null;
   private roomName: string | null = null;
+  /** Last manual-mute intent published as an attribute (change detector). */
+  private publishedMicIntent: MicIntent | null = null;
+  private readonly unsubscribeTransmit: () => void;
 
   constructor(roomId: string, me: MeResponse, deps: CallSessionDependencies = defaultDependencies()) {
     this.roomId = roomId;
@@ -208,6 +223,11 @@ export class CallSession {
       },
     });
 
+    // The mute latch is the only signal that reaches other riders as intent;
+    // the gate's open/close never touches the attribute (#2869).
+    this.unsubscribeTransmit = this.controller.subscribe(
+      this.onTransmitChanged,
+    );
     this.bindRoomEvents();
   }
 
@@ -303,6 +323,9 @@ export class CallSession {
       }
       this.controller.notifyTrackAcquired();
       this.applyJoinMute();
+      // The attribute is set after connect and before the in-call UI: a rider
+      // who joins muted is red for everyone else from the first roster frame.
+      this.publishMicIntent(true);
       this.setPhase("connected");
     } catch (error) {
       if (!this.isCurrent(generation)) {
@@ -327,6 +350,7 @@ export class CallSession {
         }
         this.controller.notifyTrackAcquired();
         this.applyJoinMute();
+        this.publishMicIntent(true);
         this.errorCode = null;
         this.setPhase("connected");
       } catch (error) {
@@ -349,6 +373,7 @@ export class CallSession {
   async leave(): Promise<void> {
     this.generation += 1;
     this.leaving = true;
+    this.unsubscribeTransmit();
     this.reconnectAttempt = 0;
     this.clearRefreshTimer();
     await this.teardownMic();
@@ -370,6 +395,7 @@ export class CallSession {
   async dispose(): Promise<void> {
     this.generation += 1;
     this.leaving = true;
+    this.unsubscribeTransmit();
     this.clearRefreshTimer();
     await this.teardownMic();
     await this.controller.stop();
@@ -422,6 +448,11 @@ export class CallSession {
         this.refreshParticipants();
       })
       .on(RoomEvent.ActiveSpeakersChanged, () => {
+        this.refreshParticipants();
+      })
+      .on(RoomEvent.ParticipantAttributesChanged, () => {
+        // The manual-mute intent arrives out of band; the publication's mute
+        // state is the hands-free gate, not a rider's decision (#2869).
         this.refreshParticipants();
       })
       .on(RoomEvent.TrackMuted, () => {
@@ -548,6 +579,7 @@ export class CallSession {
           this.errorCode = null;
           // Restores the pre-reconnect latch; never opens the mic on its own.
           this.controller.notifyReconnected();
+          this.publishMicIntent(true);
           this.setPhase("connected");
           return;
         } catch (error) {
@@ -804,6 +836,57 @@ export class CallSession {
     this.controller.notifyDeviceLost();
   };
 
+  /**
+   * The manual-mute latch as the wire value. Only the latch is intent; the
+   * gate's open/close is transport, not a decision by the rider (#2869).
+   */
+  private micIntent(): MicIntent {
+    return this.controller.getSnapshot().isMuted ? "muted" : "on";
+  }
+
+  /**
+   * Publishes the intent as a participant attribute so the other riders can
+   * tell a manual mute from a closed hands-free gate.
+   *
+   * `force` republishes the current value after a connect/reconnect, where the
+   * room may have lost the previous state. Failures are logged and swallowed:
+   * the attribute is a view for other riders, never a precondition for the
+   * call, the gate or the latch.
+   */
+  private publishMicIntent(force = false): void {
+    const intent = this.micIntent();
+    if (!force && intent === this.publishedMicIntent) {
+      return;
+    }
+    this.publishedMicIntent = intent;
+    void this.room.localParticipant
+      .setAttributes({ [MIC_ATTRIBUTE]: intent })
+      .catch((error: unknown) => {
+        console.warn("could not publish the mic intent", error);
+      });
+  }
+
+  /**
+   * The controller publishes a new snapshot for every gate move as well, so
+   * this only reacts to a change of the latch: VAD open/close must never reach
+   * the attribute.
+   */
+  private readonly onTransmitChanged = (): void => {
+    // `disconnected` clears the latch until `reconnected` restores it (design
+    // §8.4), so publishing or re-rendering here would flip every other rider's
+    // view of this rider to "on" for the whole reconnect. The suspended roster
+    // stays frozen at the last intent; the forced publish after reconnect sends
+    // the restored latch (#2869).
+    if (this.controller.getSnapshot().state === "Suspended") {
+      return;
+    }
+    if (this.micIntent() === this.publishedMicIntent) {
+      return;
+    }
+    this.refreshParticipants();
+    this.publishMicIntent();
+  };
+
   private scheduleTokenRefresh(expiresAt: string): void {
     this.clearRefreshTimer();
     const delayMs =
@@ -906,7 +989,7 @@ export class CallSession {
         pictureUrl: this.me.user.pictureUrl,
         isSpeaking: speakers.has(local.identity),
         isLocal: true,
-        microphoneEnabled: this.controller.getSnapshot().isTransmitting,
+        isMutedByUser: this.controller.getSnapshot().isMuted,
       },
     ];
     for (const participant of this.room.remoteParticipants.values()) {
@@ -928,7 +1011,7 @@ export class CallSession {
       pictureUrl: parsePicture(participant.metadata),
       isSpeaking: speakers.has(participant.identity),
       isLocal: false,
-      microphoneEnabled: participant.isMicrophoneEnabled,
+      isMutedByUser: participant.attributes[MIC_ATTRIBUTE] === "muted",
     };
   }
 

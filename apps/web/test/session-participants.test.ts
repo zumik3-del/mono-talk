@@ -17,9 +17,11 @@ import type {
 import type { TransmitMachine } from "../src/transmit/machine";
 
 /**
- * The per-rider microphone state after #2821: `ParticipantView.microphoneEnabled`
- * is derived for the local rider from the transmit gate and mirrored for a
- * remote rider from `isMicrophoneEnabled`.
+ * The per-rider microphone state after #2869: `ParticipantView.isMutedByUser`
+ * carries the rider's manual-mute decision, for the local rider from the
+ * transmit latch and for a remote rider from the `mic` participant attribute.
+ * The published track is muted by the hands-free gate after every pause, so it
+ * is never read for this.
  *
  * The wire is stubbed (no LiveKit server in a unit test), but two things are
  * real: the session's own `LocalAudioTrack`, and the `Room` event emitter. The
@@ -210,7 +212,7 @@ function joinResponse(): JoinResponse {
   };
 }
 
-/** A remote rider as the session sees it: identity, name, metadata, mic flag. */
+/** A remote rider as the session sees it: identity, name, metadata, attributes. */
 class FakeRemoteParticipant {
   isSpeaking = false;
   readonly metadata: string | undefined = undefined;
@@ -218,16 +220,9 @@ class FakeRemoteParticipant {
   constructor(
     readonly identity: string,
     readonly name: string,
-    private enabled: boolean,
+    /** Participant attributes; `{ mic: "muted" }` means "pressed Mute". */
+    public attributes: Record<string, string> = {},
   ) {}
-
-  get isMicrophoneEnabled(): boolean {
-    return this.enabled;
-  }
-
-  setMicrophoneEnabled(enabled: boolean): void {
-    this.enabled = enabled;
-  }
 }
 
 interface Harness {
@@ -275,6 +270,7 @@ function createHarness(): Harness {
       options?: TrackPublishOptions,
     ) => Promise<unknown>;
     unpublishTrack: (track: LocalAudioTrack) => Promise<unknown>;
+    setAttributes: (attributes: Record<string, string>) => Promise<void>;
   };
   const publishCalls: LocalAudioTrack[] = [];
   let publicationSeq = 0;
@@ -323,6 +319,8 @@ function createHarness(): Harness {
     }
     return undefined;
   };
+  // The mute intent is a signal-layer update and there is no server here.
+  participant.setAttributes = async () => undefined;
 
   return { session, publishCalls };
 }
@@ -406,7 +404,7 @@ beforeEach(() => {
   installGlobals();
 });
 
-test("the local rider's microphone view follows the transmit gate", async () => {
+test("the local rider's mic intent follows the mute latch, not the gate", async () => {
   const harness = createHarness();
   await harness.session.join();
   expect(harness.session.getSnapshot().phase).toBe("connected");
@@ -419,33 +417,35 @@ test("the local rider's microphone view follows the transmit gate", async () => 
     state: "Armed",
     isTransmitting: false,
   });
-  expect(localView(harness.session).microphoneEnabled).toBe(false);
+  expect(localView(harness.session).isMutedByUser).toBe(false);
 
-  // Speech opens the gate: the published track goes live.
+  // Speech opens the gate: the published track goes live, but a closed-then-open
+  // hands-free gate is never a manual mute.
   probe(harness.session, { at: 0, rmsDb: -20, speech: true });
   await settled();
   expect(controller.getSnapshot().state).toBe("Open");
   expect(track.isMuted).toBe(false);
-  expect(localView(harness.session).microphoneEnabled).toBe(true);
+  expect(localView(harness.session).isMutedByUser).toBe(false);
 
   // Silence pauses transmission but the hangover tail is still sent.
   probe(harness.session, { at: 1_000, rmsDb: -120, silence: true });
   await settled();
   expect(machineOf(harness.session).state).toBe("Hangover");
-  expect(localView(harness.session).microphoneEnabled).toBe(true);
+  expect(localView(harness.session).isMutedByUser).toBe(false);
 
-  // The hangover expires: the track is muted and the mic icon must go off.
+  // The hangover expires and the track is muted by the gate, not by the rider.
   probe(harness.session, { at: 1_400, rmsDb: -120 });
   await settled();
   expect(machineOf(harness.session).state).toBe("Armed");
   expect(track.isMuted).toBe(true);
-  expect(localView(harness.session).microphoneEnabled).toBe(false);
+  expect(localView(harness.session).isMutedByUser).toBe(false);
 
-  // Manual mute closes an open gate even mid-speech.
+  // The gate reopens; the latch is still unset.
   probe(harness.session, { at: 2_000, rmsDb: -20, speech: true });
   await settled();
-  expect(localView(harness.session).microphoneEnabled).toBe(true);
+  expect(localView(harness.session).isMutedByUser).toBe(false);
 
+  // Manual mute is the only thing that sets the intent.
   controller.requestMute();
   await settled();
   expect(controller.getSnapshot()).toMatchObject({
@@ -454,23 +454,23 @@ test("the local rider's microphone view follows the transmit gate", async () => 
     isTransmitting: false,
   });
   expect(track.isMuted).toBe(true);
-  expect(localView(harness.session).microphoneEnabled).toBe(false);
+  expect(localView(harness.session).isMutedByUser).toBe(true);
 
-  // Unmuting re-arms the gate without transmitting on its own.
+  // Unmuting re-arms the gate and clears the intent without transmitting.
   controller.requestUnmute();
   await settled();
   expect(machineOf(harness.session).state).toBe("Armed");
-  expect(localView(harness.session).microphoneEnabled).toBe(false);
+  expect(localView(harness.session).isMutedByUser).toBe(false);
 
   await harness.session.dispose();
   expect(rejections).toHaveLength(0);
 });
 
-test("a remote rider's microphone view mirrors isMicrophoneEnabled", async () => {
+test("a remote rider's mic intent follows the mic participant attribute", async () => {
   const harness = createHarness();
   await harness.session.join();
 
-  const remote = new FakeRemoteParticipant("remote-1", "Mira", false);
+  const remote = new FakeRemoteParticipant("remote-1", "Mira");
   harness.session.room.remoteParticipants.set(
     remote.identity,
     remote as unknown as RemoteParticipant,
@@ -483,27 +483,39 @@ test("a remote rider's microphone view mirrors isMicrophoneEnabled", async () =>
 
   expect(view()?.name).toBe("Mira");
   expect(view()?.isLocal).toBe(false);
-  expect(view()?.microphoneEnabled).toBe(false);
+  // No attribute means the rider never pressed Mute, whatever the track does.
+  expect(view()?.isMutedByUser).toBe(false);
 
   // The local gate must not leak into a remote rider's row.
   probe(harness.session, { at: 0, rmsDb: -20, speech: true });
   await settled();
-  expect(localView(harness.session).microphoneEnabled).toBe(true);
-  expect(view()?.microphoneEnabled).toBe(false);
+  expect(localView(harness.session).isMutedByUser).toBe(false);
+  expect(view()?.isMutedByUser).toBe(false);
 
-  // The roster mirrors the remote publication, not the local gate.
-  remote.setMicrophoneEnabled(true);
-  emitRoomEvent(harness.session, RoomEvent.TrackUnmuted, remote);
+  // The intent arrives out of band, while the publication stays VAD-muted.
+  remote.attributes = { mic: "muted" };
+  emitRoomEvent(
+    harness.session,
+    RoomEvent.ParticipantAttributesChanged,
+    { mic: "muted" },
+    remote,
+  );
   await settled();
-  expect(view()?.microphoneEnabled).toBe(true);
+  expect(view()?.isMutedByUser).toBe(true);
 
-  remote.setMicrophoneEnabled(false);
-  emitRoomEvent(harness.session, RoomEvent.TrackMuted, remote);
+  // Clearing the latch flips the row back without a single track event.
+  remote.attributes = { mic: "on" };
+  emitRoomEvent(
+    harness.session,
+    RoomEvent.ParticipantAttributesChanged,
+    { mic: "on" },
+    remote,
+  );
   await settled();
-  expect(view()?.microphoneEnabled).toBe(false);
+  expect(view()?.isMutedByUser).toBe(false);
 
-  // The local rider's row still follows its own gate.
-  expect(localView(harness.session).microphoneEnabled).toBe(true);
+  // The local rider's row still follows its own latch.
+  expect(localView(harness.session).isMutedByUser).toBe(false);
 
   await harness.session.dispose();
   expect(rejections).toHaveLength(0);
