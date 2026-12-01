@@ -592,7 +592,7 @@ test("only the mute latch publishes the mic attribute, never a VAD gate move", a
   expect(rejections).toHaveLength(0);
 });
 
-test("a suspended link publishes nothing and keeps the previous intent", async () => {
+test("a suspended link publishes nothing while the local row follows the live latch", async () => {
   const harness = createHarness();
   await harness.session.join();
   expect(harness.attributeCalls).toEqual([{ mic: "on" }]);
@@ -601,12 +601,14 @@ test("a suspended link publishes nothing and keeps the previous intent", async (
   await settled();
   expect(machineOf(harness.session).state).toBe("Suspended");
 
-  // A latch change during the outage is held back: no attribute goes out and
-  // the frozen roster keeps showing the previous intent.
+  // A latch change during the outage is held back from the wire: `disconnected`
+  // cleared the latch until the reconnect restores it, so any write here would
+  // tell every other rider "on". Only the intent stays frozen - the rider's own
+  // row shows the tap at once, because it reads the live latch (#2872).
   harness.session.controller.requestMute();
   await settled();
   expect(harness.attributeCalls).toEqual([{ mic: "on" }]);
-  expect(localView(harness.session).isMutedByUser).toBe(false);
+  expect(localView(harness.session).isMutedByUser).toBe(true);
 
   // The reconnect restores the latch and publishes it.
   harness.session.room.emit(RoomEvent.Reconnected);
@@ -614,6 +616,108 @@ test("a suspended link publishes nothing and keeps the previous intent", async (
   expect(machineOf(harness.session).state).toBe("ManualMuted");
   expect(harness.attributeCalls).toEqual([{ mic: "on" }, { mic: "muted" }]);
   expect(localView(harness.session).isMutedByUser).toBe(true);
+
+  await harness.session.dispose();
+  expect(rejections).toHaveLength(0);
+});
+
+test("a media reconnect republishes the unchanged mic intent", async () => {
+  const harness = createHarness();
+  await harness.session.join();
+
+  // The rider mutes before the drop, so the intent is already on the wire and
+  // the change detector would skip an unchanged value.
+  harness.session.controller.requestMute();
+  await settled();
+  expect(harness.attributeCalls).toEqual([{ mic: "on" }, { mic: "muted" }]);
+
+  harness.session.room.emit(RoomEvent.Reconnecting);
+  await settled();
+  expect(machineOf(harness.session).state).toBe("Suspended");
+  expect(harness.attributeCalls).toHaveLength(2);
+
+  harness.session.room.emit(RoomEvent.Reconnected);
+  await settled();
+  expect(machineOf(harness.session).state).toBe("ManualMuted");
+  // The SDK may have resumed the media or restarted it as a brand-new join
+  // whose token carries no attributes, so the value is sent again even though
+  // the intent did not change (#2872).
+  expect(harness.attributeCalls).toEqual([
+    { mic: "on" },
+    { mic: "muted" },
+    { mic: "muted" },
+  ]);
+  expect(localView(harness.session).isMutedByUser).toBe(true);
+
+  await harness.session.dispose();
+  expect(rejections).toHaveLength(0);
+});
+
+test("a reconnect that restores a cleared latch publishes it exactly once", async () => {
+  const harness = createHarness({ random: () => 0 });
+  await harness.session.join();
+  expect(harness.attributeCalls).toEqual([{ mic: "on" }]);
+
+  harness.session.room.emit(RoomEvent.Reconnecting);
+  await settled();
+  expect(machineOf(harness.session).state).toBe("Suspended");
+  // The drop cleared the latch; the tap is remembered for the restore.
+  harness.session.controller.requestMute();
+  await settled();
+  expect(harness.attributeCalls).toEqual([{ mic: "on" }]);
+
+  // A full media restart: the reconnect loop rejoins and restores the latch.
+  harness.session.room.emit(RoomEvent.Disconnected);
+  await waitFor(() => harness.session.getSnapshot().phase === "connected");
+  expect(machineOf(harness.session).state).toBe("ManualMuted");
+  // Exactly one write for the restore: restoring the latch notifies this class
+  // too, and that notification must not spend a write of its own before the
+  // forced publish sends the same value (#2872).
+  expect(harness.attributeCalls).toEqual([{ mic: "on" }, { mic: "muted" }]);
+
+  await harness.session.dispose();
+  expect(rejections).toHaveLength(0);
+});
+
+test("the local row follows a tap during a suspended link in both directions", async () => {
+  const harness = createHarness();
+  await harness.session.join();
+  // The roster is rendered from the snapshot, so a subscriber must see the row
+  // move during the outage - not only once the reconnect lands.
+  const localRows: boolean[] = [];
+  const unsubscribe = harness.session.subscribe(() => {
+    localRows.push(localView(harness.session).isMutedByUser);
+  });
+
+  harness.session.room.emit(RoomEvent.Reconnecting);
+  await settled();
+  expect(harness.session.getSnapshot().phase).toBe("reconnecting");
+  expect(localView(harness.session).isMutedByUser).toBe(false);
+
+  harness.session.controller.requestMute();
+  await settled();
+  // The local row is live while the roster is suspended...
+  expect(harness.session.getSnapshot().phase).toBe("reconnecting");
+  expect(localView(harness.session).isMutedByUser).toBe(true);
+  expect(localRows).toContain(true);
+  // ...and the wire keeps the previous intent.
+  expect(harness.attributeCalls).toEqual([{ mic: "on" }]);
+
+  // The opposite tap behaves the same way: the row tracks the live latch, the
+  // wire still writes nothing.
+  harness.session.controller.requestUnmute();
+  await settled();
+  expect(localView(harness.session).isMutedByUser).toBe(false);
+  expect(harness.attributeCalls).toEqual([{ mic: "on" }]);
+
+  unsubscribe();
+
+  // The reconnect republishes whatever latch survived the outage.
+  harness.session.room.emit(RoomEvent.Reconnected);
+  await settled();
+  expect(machineOf(harness.session).state).toBe("Armed");
+  expect(harness.attributeCalls).toEqual([{ mic: "on" }, { mic: "on" }]);
+  expect(localView(harness.session).isMutedByUser).toBe(false);
 
   await harness.session.dispose();
   expect(rejections).toHaveLength(0);
