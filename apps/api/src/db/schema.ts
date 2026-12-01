@@ -100,14 +100,20 @@ export const rooms = sqliteTable(
   {
     id: text("id").primaryKey(),
     name: text("name").notNull(),
-    ownerUserId: text("owner_user_id")
-      .notNull()
-      .references(() => users.id),
+    kind: text("kind").notNull().default("event"),
+    ownerUserId: text("owner_user_id").references(() => users.id),
     createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
     updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+    emptyAt: integer("empty_at", { mode: "timestamp_ms" }),
     closedAt: integer("closed_at", { mode: "timestamp_ms" }),
   },
-  (t) => [index("rooms_closed_at_ix").on(t.closedAt)],
+  (t) => [
+    index("rooms_closed_at_ix").on(t.closedAt),
+    check("rooms_kind_ck", sql`${t.kind} in ('main','event')`),
+    uniqueIndex("rooms_main_uq")
+      .on(t.kind)
+      .where(sql.raw("\"kind\" = 'main'")),
+  ],
 );
 
 export const roomMembers = sqliteTable(

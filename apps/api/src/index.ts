@@ -3,6 +3,7 @@ import { ConfigError, loadConfig } from "./config";
 import type { ApiConfig } from "./config";
 import { ensureAdminBootstrap } from "./db/bootstrap";
 import { openDatabase } from "./db/client";
+import { ensureMainRoom, type MainRoomSeedResult } from "./db/main-room";
 import { startRetentionSweeps } from "./db/retention";
 import { createLogger } from "./logging";
 import { LIVEKIT_WEBHOOK_PATH } from "./rooms";
@@ -35,6 +36,24 @@ function main(): void {
       }, ${bootstrap.usersChecked} user row(s) checked`,
     );
   }
+
+  let mainRoom: MainRoomSeedResult;
+  try {
+    mainRoom = ensureMainRoom(database.db);
+  } catch (error) {
+    console.error(
+      `[api] cannot seed the main room; run \`bun run migrate\`: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
+    database.close();
+    process.exit(1);
+  }
+  console.log(
+    `[api] main room ${mainRoom.roomId} ${
+      mainRoom.seeded ? "seeded" : "present"
+    }`,
+  );
 
   let app: ReturnType<typeof createApp>;
   try {

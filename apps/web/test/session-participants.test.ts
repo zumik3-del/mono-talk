@@ -196,6 +196,7 @@ function joinResponse(): JoinResponse {
     room: {
       id: "room-1",
       name: "Ride",
+      kind: "event",
       ownerUserId: "user-1",
       memberCount: 1,
       activeCount: 1,

@@ -97,6 +97,7 @@ export class FakeWebhookVerifier implements LiveKitWebhookVerifier {
     type: "track_published",
     roomId: null,
     participantIdentity: null,
+    participantCount: null,
   };
   /** When set, only these authorization headers are accepted. */
   accepted: Set<string> | null = null;

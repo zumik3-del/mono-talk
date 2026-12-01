@@ -39,6 +39,10 @@ export const JOIN_OCCUPANCY_STALE_MS = 2 * SECOND_MS;
 export const ROOM_EMPTY_TIMEOUT_SECONDS = 300;
 export const ROOM_DEPARTURE_TIMEOUT_SECONDS = 20;
 
+export const ROOM_IDLE_CLOSE_AFTER_MS = 60 * MINUTE_MS;
+export const ROOM_IDLE_SWEEP_INTERVAL_MS = 5 * MINUTE_MS;
+export const ROOM_IDLE_SWEEP_BATCH = 20;
+
 /** Cookies owned by the API (design §6.4). */
 export const SESSION_COOKIE_NAME = "__Host-mt_session";
 export const OAUTH_COOKIE_NAME = "__Host-mt_oauth";

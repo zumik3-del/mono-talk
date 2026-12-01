@@ -82,11 +82,19 @@ export const RenameRoomRequestSchema = Type.Object(
 
 export type RenameRoomRequest = Static<typeof RenameRoomRequestSchema>;
 
+export const RoomKindSchema = Type.Union([
+  Type.Literal("main"),
+  Type.Literal("event"),
+]);
+
+export type RoomKind = Static<typeof RoomKindSchema>;
+
 export const RoomSummarySchema = Type.Object(
   {
     id: Type.String(),
     name: Type.String(),
-    ownerUserId: Type.String(),
+    kind: RoomKindSchema,
+    ownerUserId: Type.Union([Type.String(), Type.Null()]),
     /** Roster rows with `removed_at IS NULL`. */
     memberCount: Type.Integer({ minimum: 0 }),
     /** LiveKit occupancy, cached for at most 5 s; null when LiveKit is down. */

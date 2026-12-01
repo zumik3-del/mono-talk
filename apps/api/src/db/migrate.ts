@@ -15,6 +15,7 @@ const migrationsFolder = resolve(process.cwd(), "drizzle");
 const handle = openDatabase(config.databasePath);
 
 try {
+  handle.sqlite.exec("PRAGMA foreign_keys = OFF;");
   migrate(handle.db, { migrationsFolder });
   console.log(`[migrate] applied migrations from ${migrationsFolder}`);
 } finally {

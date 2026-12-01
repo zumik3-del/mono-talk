@@ -274,6 +274,7 @@ export function roomsRoutes(deps: RoomsRoutesDependencies) {
     return {
       id: room.id,
       name: room.name,
+      kind: room.kind === "main" ? "main" : "event",
       ownerUserId: room.ownerUserId,
       memberCount: memberCount(room.id),
       activeCount,
@@ -389,6 +390,11 @@ export function roomsRoutes(deps: RoomsRoutesDependencies) {
 
     switch (event.type) {
       case "participant_joined": {
+        db.update(rooms)
+          .set({ emptyAt: null })
+          .where(and(eq(rooms.id, roomId), isNull(rooms.closedAt)))
+          .run();
+
         const identity = event.participantIdentity;
         if (identity === null) {
           return;
@@ -416,10 +422,20 @@ export function roomsRoutes(deps: RoomsRoutesDependencies) {
           occupancy.adjust(roomId, -1, now);
           touchMember(roomId, identity, now);
         }
+        if (event.participantCount === 0) {
+          db.update(rooms)
+            .set({ emptyAt: sql`coalesce(${rooms.emptyAt}, ${now})` })
+            .where(and(eq(rooms.id, roomId), isNull(rooms.closedAt)))
+            .run();
+        }
         return;
       }
       case "room_finished": {
         occupancy.delete(roomId);
+        db.update(rooms)
+          .set({ emptyAt: sql`coalesce(${rooms.emptyAt}, ${now})` })
+          .where(and(eq(rooms.id, roomId), isNull(rooms.closedAt)))
+          .run();
         db.update(roomMembers)
           .set({ lastSeenAt: new Date(now) })
           .where(
@@ -444,7 +460,10 @@ export function roomsRoutes(deps: RoomsRoutesDependencies) {
         .select()
         .from(rooms)
         .where(isNull(rooms.closedAt))
-        .orderBy(desc(rooms.createdAt))
+        .orderBy(
+          sql`case ${rooms.kind} when 'main' then 0 else 1 end`,
+          desc(rooms.createdAt),
+        )
         .all();
 
       // Bounded fan-out: a stalled room yields null after its own deadline
@@ -472,9 +491,11 @@ export function roomsRoutes(deps: RoomsRoutesDependencies) {
             .values({
               id,
               name,
+              kind: "event",
               ownerUserId: user.id,
               createdAt: new Date(now),
               updatedAt: new Date(now),
+              emptyAt: new Date(now),
               closedAt: null,
             })
             .run();
@@ -514,7 +535,9 @@ export function roomsRoutes(deps: RoomsRoutesDependencies) {
       async (context) => {
         const { user } = authenticate(context);
         const room = requireRoom(context.params.roomId);
-        if (room.ownerUserId !== user.id) {
+        const isOwner =
+          room.ownerUserId !== null && room.ownerUserId === user.id;
+        if (!isOwner && !user.isAdmin) {
           throw new ApiError("FORBIDDEN");
         }
         const name = normaliseRoomName(context.body.name);
@@ -535,6 +558,9 @@ export function roomsRoutes(deps: RoomsRoutesDependencies) {
     .delete("/rooms/:roomId", async (context) => {
       const { user } = authenticate(context);
       const room = requireRoom(context.params.roomId);
+      if (room.kind === "main") {
+        throw new ApiError("CONFLICT");
+      }
       if (room.ownerUserId !== user.id && !user.isAdmin) {
         throw new ApiError("FORBIDDEN");
       }
@@ -637,6 +663,26 @@ export function roomsRoutes(deps: RoomsRoutesDependencies) {
           error: error instanceof Error ? error.message : String(error),
         });
         throw new ApiError("UPSTREAM_UNAVAILABLE");
+      }
+
+      db.update(rooms)
+        .set({ emptyAt: null })
+        .where(and(eq(rooms.id, room.id), isNull(rooms.closedAt)))
+        .run();
+
+      const current = requireRoom(room.id);
+      if (current.closedAt !== null) {
+        try {
+          await livekit.deleteRoom(room.id);
+        } catch (error) {
+          if (!isNotFound(error)) {
+            logger.warn("rooms.delete_room_failed", {
+              roomId: room.id,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
+        }
+        throw new ApiError("ROOM_CLOSED");
       }
 
       const role = room.ownerUserId === user.id ? "owner" : "member";

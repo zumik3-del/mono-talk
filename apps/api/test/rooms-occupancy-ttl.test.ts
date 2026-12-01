@@ -110,6 +110,7 @@ describe("webhook adjustments and the occupancy TTL", () => {
         type: "participant_left",
         roomId: room.id,
         participantIdentity: "b",
+        participantCount: null,
       };
       const webhook = await postWebhook(
         h,
