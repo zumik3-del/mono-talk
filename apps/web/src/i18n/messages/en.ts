@@ -85,6 +85,9 @@ export const enMessages = {
   roomCreatePlaceholder: "Sunday ride",
   roomCreateButton: "Create room",
   roomCreateError: "Could not create the room.",
+  roomRandomName: "Random room name",
+  roomNameIdeas:
+    "Sunday ride|Morning spin|Night ride|Forest loop|Quiet cruise|Sunset run|River path|Coffee run|Hill sprint|Lakeside loop|Weekend escape|Dawn patrol|City crawl|Gravel detour|Mountain pass|Coastal spin|Twilight ride|Field road|Old bridge run|Greenway loop",
   roomsMainBadge: "Main",
   roomRenameTitle: "Rename room",
   roomRenameLabel: "Room name",

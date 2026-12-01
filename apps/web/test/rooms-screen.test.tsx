@@ -9,6 +9,8 @@ import {
   type RoomSummary,
 } from "@mono-talk/shared";
 import { ApiRequestError } from "../src/api/client";
+import { enMessages } from "../src/i18n/messages/en";
+import { ruMessages } from "../src/i18n/messages/ru";
 import {
   createRoomsApiMock,
   resetRoomsApi,
@@ -400,6 +402,58 @@ describe("RoomsScreen create-room form (#2828, hidden-label FormField since #285
     expect(label?.className).toContain("sr-only");
     expect(input?.getAttribute("aria-label")).toBeNull();
     expect(input?.getAttribute("placeholder")).toBe("Воскресная покатушка");
+  });
+});
+
+describe("RoomsScreen random room name", () => {
+  function randomButton(): HTMLButtonElement | null {
+    return container.querySelector<HTMLButtonElement>(
+      '[data-testid="room-create-random"]',
+    );
+  }
+
+  function createInput(): HTMLInputElement | null {
+    return container.querySelector<HTMLInputElement>(
+      '[data-testid="room-create-input"]',
+    );
+  }
+
+  test("the random control sits inside the name field", async () => {
+    await render();
+
+    const button = randomButton();
+    const input = createInput();
+    expect(button).not.toBeNull();
+    expect(input).not.toBeNull();
+    expect(button?.getAttribute("aria-label")).toBe("Random room name");
+    expect(button?.getAttribute("type")).toBe("button");
+    expect(input?.parentElement?.className).toContain("relative");
+    expect(input?.parentElement?.contains(button ?? null)).toBe(true);
+  });
+
+  test("clicking it fills the field with one of the localised ideas", async () => {
+    await render();
+
+    await click(randomButton() as HTMLButtonElement);
+
+    const value = createInput()?.value ?? "";
+    expect(enMessages.roomNameIdeas.split("|")).toContain(value);
+    expect(state.createCalls).toEqual([]);
+    expect(navigations).toEqual([]);
+  });
+
+  test("the Russian locale draws a Russian idea", async () => {
+    globalThis.localStorage.setItem("mono-talk.locale", "ru");
+    await render();
+
+    const button = randomButton();
+    expect(button?.getAttribute("aria-label")).toBe(
+      "Случайное название комнаты",
+    );
+    await click(button as HTMLButtonElement);
+
+    const value = createInput()?.value ?? "";
+    expect(ruMessages.roomNameIdeas.split("|")).toContain(value);
   });
 });
 

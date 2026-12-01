@@ -1,8 +1,13 @@
-import { useId, type ComponentPropsWithoutRef, type ReactElement } from "react";
+import {
+  useId,
+  type ComponentPropsWithoutRef,
+  type ReactElement,
+  type ReactNode,
+} from "react";
 import { cn } from "./cn";
 
 const INPUT_BASE =
-  "w-full rounded-lg border bg-surface-panel px-3 py-2 text-sm text-primary placeholder:text-placeholder " +
+  "w-full min-h-11 rounded-lg border bg-surface-panel px-3 py-2 text-sm text-primary placeholder:text-placeholder " +
   "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-offset-surface " +
   "disabled:cursor-not-allowed disabled:opacity-50";
 
@@ -29,6 +34,7 @@ export interface FormFieldProps
   readonly id?: string;
   /** Sets `data-testid` on the input for e2e and unit tests. */
   readonly testId?: string;
+  readonly trailing?: ReactNode;
   /** Extra classes for the wrapper element. */
   readonly className?: string;
 }
@@ -49,6 +55,7 @@ export function FormField({
   error,
   id,
   testId,
+  trailing,
   className,
   ...inputProps
 }: FormFieldProps): ReactElement {
@@ -70,20 +77,28 @@ export function FormField({
       >
         {label}
       </label>
-      <input
-        {...inputProps}
-        id={fieldId}
-        type={type}
-        aria-invalid={error !== undefined || undefined}
-        aria-describedby={describedBy}
-        data-testid={testId}
-        className={cn(
-          INPUT_BASE,
-          error !== undefined
-            ? "border-danger focus-visible:ring-danger"
-            : "border-line-strong focus-visible:ring-focus",
-        )}
-      />
+      <div className="relative">
+        <input
+          {...inputProps}
+          id={fieldId}
+          type={type}
+          aria-invalid={error !== undefined || undefined}
+          aria-describedby={describedBy}
+          data-testid={testId}
+          className={cn(
+            INPUT_BASE,
+            trailing !== undefined ? "pr-12" : null,
+            error !== undefined
+              ? "border-danger focus-visible:ring-danger"
+              : "border-line-strong focus-visible:ring-focus",
+          )}
+        />
+        {trailing !== undefined ? (
+          <span className="absolute inset-y-0 right-0.5 flex items-center">
+            {trailing}
+          </span>
+        ) : null}
+      </div>
       {error !== undefined ? (
         <p id={errorId} className="text-xs text-danger-fg">
           {error}
