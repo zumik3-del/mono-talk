@@ -33,12 +33,16 @@ import {
  * the suites never open a socket or need a LiveKit server (design §12.1).
  */
 
+export function liveKitNotFoundError(roomId: string): Error {
+  return Object.assign(new Error(`room ${roomId} does not exist`), {
+    code: 5,
+  });
+}
+
 export class FakeLiveKit implements LiveKitService {
   /** Participants returned by the next `listParticipants` call. */
   participants: LiveKitParticipant[] = [];
-  /** Per-room participants; a room without an entry falls back to `participants`. */
   readonly participantsByRoom = new Map<string, LiveKitParticipant[]>();
-  /** Rooms whose `listParticipants` rejects with the stored error. */
   readonly failures = new Map<string, Error>();
   readonly created: string[] = [];
   readonly deleted: string[] = [];

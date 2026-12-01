@@ -792,8 +792,6 @@ test("a ROOM_FULL reconnect keeps retrying and can reconnect", async () => {
   await harness.session.join();
   harness.session.room.emit(RoomEvent.Disconnected);
 
-  // Attempt 1 fails with ROOM_FULL, attempt 2 succeeds on the cached token; a
-  // slot can free, so the loop must neither stop nor surface an error phase.
   await waitFor(() => harness.publishCalls.length === 2, 3_000);
   expect(harness.session.getSnapshot().phase).toBe("connected");
   expect(harness.joinRoomCalls()).toBe(3);
@@ -825,8 +823,6 @@ test("a ROOM_CLOSED reconnect is terminal: error phase, mic torn down, no second
     3_000,
   );
 
-  // A closed room never reopens, so the loop stops instead of retrying, the
-  // microphone is released and the error card keeps the code for Back/Retry.
   expect(harness.session.getSnapshot().errorCode).toBe("ROOM_CLOSED");
   expect(harness.joinRoomCalls()).toBe(2);
   expect(harness.publishCalls).toHaveLength(1);

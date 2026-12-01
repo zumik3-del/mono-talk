@@ -5,10 +5,11 @@ import {
 } from "@mono-talk/shared";
 import { eq } from "drizzle-orm";
 import { closeIdleRooms } from "../src/rooms/closer";
+import { LiveKitTimeoutError } from "../src/rooms/livekit";
 import { OccupancyCache } from "../src/rooms/occupancy";
 import { auditEntries, rooms } from "../src/db/schema";
 import { createMigratedDatabase, type TempDatabase } from "./support/database";
-import { FakeLiveKit } from "./support/rooms";
+import { FakeLiveKit, liveKitNotFoundError } from "./support/rooms";
 
 const NOW = Date.UTC(2026, 11, 1, 12, 0, 0);
 const MINUTE_MS = 60_000;
@@ -263,6 +264,79 @@ describe("idle room close", () => {
   });
 });
 
+describe("idle room close on a missing media room", () => {
+  test("a NOT_FOUND rejection is zero participants and closes an idle room once", async () => {
+    const db = database().handle.db;
+    seedRoom(db, {
+      id: "room-reaped",
+      createdAt: NOW - 5 * HOUR_MS,
+      emptyAt: NOW - 61 * MINUTE_MS,
+    });
+    const livekit = new FakeLiveKit();
+    livekit.failures.set("room-reaped", liveKitNotFoundError("room-reaped"));
+
+    const report = await closeIdleRooms({ db, livekit, now: NOW });
+
+    expect(livekit.listed).toEqual(["room-reaped"]);
+    expect(report.candidates).toBe(1);
+    expect(report.unverifiable).toBe(0);
+    expect(report.closed).toBe(1);
+    expect(report.emptied).toBe(0);
+    expect(report.repaired).toBe(0);
+    expect(livekit.deleted).toEqual([]);
+    expect(rowOf(db, "room-reaped")?.closedAt?.getTime()).toBe(NOW);
+    expect(rowOf(db, "room-reaped")?.emptyAt?.getTime()).toBe(
+      NOW - 61 * MINUTE_MS,
+    );
+
+    const audit = closeAuditRows(db);
+    expect(audit).toHaveLength(1);
+    expect(audit[0]?.actorUserId).toBeNull();
+    expect(audit[0]?.targetType).toBe("room");
+    expect(audit[0]?.targetId).toBe("room-reaped");
+    expect(audit[0]?.meta).toEqual({
+      reason: "idle",
+      emptyAt: NOW - 61 * MINUTE_MS,
+      observedParticipants: 0,
+    });
+  });
+
+  test("a never-joined room past the cutoff is collected through NOT_FOUND, stamped and closed on a later run", async () => {
+    const db = database().handle.db;
+    seedRoom(db, { id: "room-never-joined", createdAt: NOW - 2 * HOUR_MS });
+    const livekit = new FakeLiveKit();
+    livekit.failures.set(
+      "room-never-joined",
+      liveKitNotFoundError("room-never-joined"),
+    );
+
+    const first = await closeIdleRooms({ db, livekit, now: NOW });
+
+    expect(first.candidates).toBe(1);
+    expect(first.unverifiable).toBe(0);
+    expect(first.emptied).toBe(1);
+    expect(first.closed).toBe(0);
+    expect(rowOf(db, "room-never-joined")?.emptyAt?.getTime()).toBe(NOW);
+    expect(rowOf(db, "room-never-joined")?.closedAt).toBeNull();
+    expect(closeAuditRows(db)).toHaveLength(0);
+
+    const later = NOW + ROOM_IDLE_CLOSE_AFTER_MS + 1;
+    const second = await closeIdleRooms({ db, livekit, now: later });
+
+    expect(second.candidates).toBe(1);
+    expect(second.closed).toBe(1);
+    expect(rowOf(db, "room-never-joined")?.closedAt?.getTime()).toBe(later);
+    const audit = closeAuditRows(db);
+    expect(audit).toHaveLength(1);
+    expect(audit[0]?.targetId).toBe("room-never-joined");
+    expect(audit[0]?.meta).toEqual({
+      reason: "idle",
+      emptyAt: NOW,
+      observedParticipants: 0,
+    });
+  });
+});
+
 describe("idle room verification failures", () => {
   test("a throwing listParticipants leaves the room untouched", async () => {
     const db = database().handle.db;
@@ -285,6 +359,31 @@ describe("idle room verification failures", () => {
       NOW - 2 * HOUR_MS,
     );
     expect(rowOf(db, "room-idle")?.closedAt).toBeNull();
+    expect(closeAuditRows(db)).toHaveLength(0);
+  });
+
+  test("a timeout-shaped rejection stays unverifiable with zero writes", async () => {
+    const db = database().handle.db;
+    seedRoom(db, {
+      id: "room-timeout",
+      createdAt: NOW - 5 * HOUR_MS,
+      emptyAt: NOW - 2 * HOUR_MS,
+    });
+    const livekit = new FakeLiveKit();
+    livekit.failures.set(
+      "room-timeout",
+      new LiveKitTimeoutError("ListParticipants", 3_000),
+    );
+    const before = db.select().from(rooms).all();
+
+    const report = await closeIdleRooms({ db, livekit, now: NOW });
+
+    expect(report.candidates).toBe(1);
+    expect(report.unverifiable).toBe(1);
+    expect(report.closed).toBe(0);
+    expect(report.emptied).toBe(0);
+    expect(report.repaired).toBe(0);
+    expect(db.select().from(rooms).all()).toEqual(before);
     expect(closeAuditRows(db)).toHaveLength(0);
   });
 

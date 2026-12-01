@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
+import { closeIdleRooms } from "../src/rooms/closer";
 import { auditEntries, rooms } from "../src/db/schema";
 import {
   ADMIN_EMAIL,
@@ -19,6 +20,8 @@ import {
   userByName,
 } from "./support/rooms";
 
+const HOUR_MS = 60 * 60_000;
+
 interface KickSetup {
   readonly h: Harness;
   readonly livekit: FakeLiveKit;
@@ -31,8 +34,18 @@ interface KickSetup {
   readonly roomId: string;
 }
 
-async function setup(): Promise<KickSetup> {
-  const livekit = new FakeLiveKit();
+class SweepingDeleteLiveKit extends FakeLiveKit {
+  sweep: (() => Promise<void>) | null = null;
+
+  override async deleteRoom(roomId: string): Promise<void> {
+    await super.deleteRoom(roomId);
+    await this.sweep?.();
+  }
+}
+
+async function setup(
+  livekit: FakeLiveKit = new FakeLiveKit(),
+): Promise<KickSetup> {
   const h = createHarness({ rooms: { livekit } });
   allow(h, "owner@example.com");
   allow(h, "victim@example.com");
@@ -205,6 +218,56 @@ describe("room close", () => {
       expect(auditActions(h).filter((action) => action === "room.delete")).toHaveLength(
         1,
       );
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  test("a sweep close during the DeleteRoom await keeps the sweep's close, audit and roster", async () => {
+    const livekit = new SweepingDeleteLiveKit();
+    const { h, ownerCookie, victimCookie, victimId, roomId } = await setup(
+      livekit,
+    );
+    try {
+      expect((await joinAs(h, victimCookie, roomId)).status).toBe(200);
+      const sweepNow = h.clock.now();
+      h.db
+        .update(rooms)
+        .set({ emptyAt: new Date(sweepNow - 2 * HOUR_MS) })
+        .where(eq(rooms.id, roomId))
+        .run();
+
+      livekit.sweep = async () => {
+        const report = await closeIdleRooms({
+          db: h.db,
+          livekit: new FakeLiveKit(),
+          now: sweepNow,
+        });
+        expect(report.closed).toBe(1);
+        h.clock.advance(5_000);
+      };
+
+      const response = await mutate(h, `/rooms/${roomId}`, {
+        method: "DELETE",
+        cookie: ownerCookie,
+      });
+
+      expect(response.status).toBe(204);
+      expect(livekit.deleted).toEqual([roomId]);
+      expect(
+        auditActions(h).filter((action) => action === "room.close"),
+      ).toHaveLength(1);
+      expect(
+        auditActions(h).filter((action) => action === "room.delete"),
+      ).toHaveLength(0);
+
+      const closed = h.db
+        .select()
+        .from(rooms)
+        .where(eq(rooms.id, roomId))
+        .get();
+      expect(closed?.closedAt?.getTime()).toBe(sweepNow);
+      expect(memberRow(h, roomId, victimId)?.removedAt).toBeNull();
     } finally {
       h.cleanup();
     }
