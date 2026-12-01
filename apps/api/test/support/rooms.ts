@@ -36,6 +36,10 @@ import {
 export class FakeLiveKit implements LiveKitService {
   /** Participants returned by the next `listParticipants` call. */
   participants: LiveKitParticipant[] = [];
+  /** Per-room participants; a room without an entry falls back to `participants`. */
+  readonly participantsByRoom = new Map<string, LiveKitParticipant[]>();
+  /** Rooms whose `listParticipants` rejects with the stored error. */
+  readonly failures = new Map<string, Error>();
   readonly created: string[] = [];
   readonly deleted: string[] = [];
   readonly listed: string[] = [];
@@ -54,7 +58,12 @@ export class FakeLiveKit implements LiveKitService {
 
   async listParticipants(roomId: string): Promise<LiveKitParticipant[]> {
     this.listed.push(roomId);
-    return this.participants.map((participant) => ({ ...participant }));
+    const failure = this.failures.get(roomId);
+    if (failure !== undefined) {
+      throw failure;
+    }
+    const participants = this.participantsByRoom.get(roomId) ?? this.participants;
+    return participants.map((participant) => ({ ...participant }));
   }
 
   async removeParticipant(roomId: string, identity: string): Promise<void> {

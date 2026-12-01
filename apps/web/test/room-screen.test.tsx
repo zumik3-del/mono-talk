@@ -14,6 +14,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { Room, RoomEvent } from "livekit-client";
 import type { JoinResponse, MeResponse } from "@mono-talk/shared";
 import type { CallSession } from "../src/livekit/session";
+import { createRoomsApiMock, resetRoomsApi, roomsApi } from "./support/rooms-api";
 
 /**
  * The call screen after #2825: tapping a room card navigates and the call
@@ -40,9 +41,6 @@ Bun.plugin({
   },
 });
 
-let joinCalls = 0;
-/** Set to hold `join()` in `connecting` until the test releases it. */
-let joinGate: Promise<void> | null = null;
 /** Set to hold the leave teardown, so the in-flight guard is observable. */
 let leaveGate: Promise<void> | null = null;
 
@@ -64,23 +62,7 @@ function joinResponse(): JoinResponse {
   };
 }
 
-mock.module("../src/api/rooms", () => ({
-  fetchRooms: async () => [],
-  createRoom: async () => {
-    throw new Error("createRoom must not be called");
-  },
-  fetchRoom: async () => {
-    throw new Error("fetchRoom must not be called");
-  },
-  joinRoom: async () => {
-    joinCalls += 1;
-    if (joinGate !== null) {
-      await joinGate;
-    }
-    return joinResponse();
-  },
-  leaveRoom: async () => undefined,
-}));
+mock.module("../src/api/rooms", createRoomsApiMock);
 
 type RoomScreenModule = typeof import("../src/screens/RoomScreen");
 type I18nModule = typeof import("../src/i18n");
@@ -217,8 +199,8 @@ beforeEach(() => {
   sessions.length = 0;
   disposeCalls = 0;
   leaveCalls = 0;
-  joinCalls = 0;
-  joinGate = null;
+  resetRoomsApi();
+  roomsApi.joinResult = joinResponse;
   leaveGate = null;
   unloadHandlers.clear();
   navigations = [];
@@ -341,7 +323,7 @@ describe("RoomScreen tap-to-join", () => {
     await render("room-1");
     await settle();
 
-    expect(joinCalls).toBe(1);
+    expect(roomsApi.joinCalls).toBe(1);
     expect(onlySession().getSnapshot().phase).toBe("connected");
     // The in-call UI is up directly; the prejoin button is gone.
     expect(container.querySelector('[data-testid="join-button"]')).toBeNull();
@@ -372,7 +354,7 @@ describe("RoomScreen tap-to-join", () => {
 
     expect(sessions).toHaveLength(1);
     expect(sessions[0]).toBe(onlySession());
-    expect(joinCalls).toBe(1);
+    expect(roomsApi.joinCalls).toBe(1);
     expect(disposeCalls).toBe(0);
   });
 
@@ -387,14 +369,14 @@ describe("RoomScreen tap-to-join", () => {
 
     expect(sessions).toHaveLength(2);
     expect(sessions[1]).not.toBe(first);
-    expect(joinCalls).toBe(2);
+    expect(roomsApi.joinCalls).toBe(2);
     expect(disposeCalls).toBe(1);
   });
 
   test("the header shows the room name from the join response", async () => {
     // Hold the join so the pre-response snapshot is observable.
     let release = (): void => undefined;
-    joinGate = new Promise<void>((resolve) => {
+    roomsApi.joinGate = new Promise<void>((resolve) => {
       release = () => {
         resolve();
       };
@@ -473,7 +455,7 @@ describe("in-call reload guard (#2824)", () => {
 
   test("beforeunload is guarded only while connected or reconnecting", async () => {
     let release = (): void => undefined;
-    joinGate = new Promise<void>((resolve) => {
+    roomsApi.joinGate = new Promise<void>((resolve) => {
       release = () => {
         resolve();
       };

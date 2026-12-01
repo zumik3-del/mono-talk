@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { ROOM_IDLE_SWEEP_INTERVAL_MS } from "@mono-talk/shared";
 import {
   OAUTH_STATE_RETENTION_MS,
   OAUTH_STATE_SWEEP_INTERVAL_MS,
@@ -270,5 +271,64 @@ describe("retention scheduler", () => {
 
     // stop() is idempotent.
     scheduler.stop();
+  });
+
+  test("runs the idle-room sweep as an async job, skips an overlapping tick and cancels it", async () => {
+    const db = database().handle.db;
+    const runs: number[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const flush = async (): Promise<void> => {
+      for (let index = 0; index < 10; index += 1) {
+        await Promise.resolve();
+      }
+    };
+
+    const timers = new FakeTimers();
+    const scheduler = startRetentionSweeps(db, {
+      now: () => NOW,
+      timers,
+      logger: silentLogger,
+      asyncJobs: [
+        {
+          name: "rooms.idle",
+          intervalMs: ROOM_IDLE_SWEEP_INTERVAL_MS,
+          run: async (now) => {
+            runs.push(now);
+            await gate;
+            return 2;
+          },
+        },
+      ],
+    });
+
+    expect(timers.entries.map((entry) => entry.intervalMs)).toEqual([
+      OAUTH_STATE_SWEEP_INTERVAL_MS,
+      HOURLY_SWEEP_INTERVAL_MS,
+      HOURLY_SWEEP_INTERVAL_MS,
+      DAILY_SWEEP_INTERVAL_MS,
+      ROOM_IDLE_SWEEP_INTERVAL_MS,
+    ]);
+    const asyncEntry = timers.entries[4];
+    if (asyncEntry === undefined) {
+      throw new Error("the async job interval must be registered");
+    }
+
+    asyncEntry.callback();
+    asyncEntry.callback();
+    await flush();
+    expect(runs).toEqual([NOW]);
+
+    release();
+    await flush();
+
+    asyncEntry.callback();
+    await flush();
+    expect(runs).toEqual([NOW, NOW]);
+
+    scheduler.stop();
+    expect(timers.entries.every((entry) => !entry.active)).toBe(true);
   });
 });
