@@ -168,8 +168,92 @@ describe("Button button flavour", () => {
 
       const element = button();
       expectClasses(element, [...classes, "min-h-11"]);
+      expect(element.classList.contains("min-h-[60px]")).toBe(false);
     });
   }
+
+  test("the lg size raises the tap target to 60px and drops the 44px one", async () => {
+    await mount(createElement(Button, { size: "lg" }, "Leave"));
+
+    const element = button();
+    expectClasses(element, ["min-h-[60px]", "px-4", "text-sm"]);
+    expect(element.classList.contains("min-h-11")).toBe(false);
+  });
+
+  for (const [shape, expected] of [
+    [undefined, "rounded-lg"],
+    ["square", "rounded-lg"],
+    ["pill", "rounded-full"],
+  ] as const) {
+    test(`shape ${shape ?? "default"} is ${expected} and never the other corner`, async () => {
+      await mount(createElement(Button, { shape }, "Join"));
+
+      const element = button();
+      expect(element.classList.contains(expected)).toBe(true);
+      expect(
+        element.classList.contains(
+          expected === "rounded-lg" ? "rounded-full" : "rounded-lg",
+        ),
+      ).toBe(false);
+    });
+  }
+
+  test("a square pill-free button keeps rounded-lg", async () => {
+    await mount(createElement(Button, null, "Join"));
+
+    expect(button().classList.contains("rounded-lg")).toBe(true);
+    expect(button().classList.contains("rounded-full")).toBe(false);
+  });
+
+  test("shape never reaches the DOM as an attribute", async () => {
+    await mount(createElement(Button, { shape: "pill" }, "Join"));
+
+    const element = button();
+    expect(element.hasAttribute("shape")).toBe(false);
+    expect(element.getAttribute("shape")).toBeNull();
+    await unmount();
+
+    await mount(
+      createElement(Button, { href: "/rooms", shape: "pill" }, "Browse"),
+    );
+
+    const anchor = container.querySelector("a");
+    if (anchor === null) {
+      throw new Error("href must render an anchor");
+    }
+    expect(anchor.hasAttribute("shape")).toBe(false);
+    expect(anchor.getAttribute("shape")).toBeNull();
+  });
+
+  test("a pill anchor carries the same corner and height classes as a pill button", async () => {
+    await mount(
+      createElement(
+        Button,
+        { shape: "pill", size: "lg", variant: "secondary" },
+        "Go",
+      ),
+    );
+
+    const buttonElement = button();
+    const buttonClasses = [...buttonElement.classList].sort();
+    await unmount();
+
+    await mount(
+      createElement(
+        Button,
+        { href: "/rooms", shape: "pill", size: "lg", variant: "secondary" },
+        "Go",
+      ),
+    );
+
+    const anchor = container.querySelector("a");
+    if (anchor === null) {
+      throw new Error("href must render an anchor");
+    }
+    expect([...anchor.classList].sort()).toEqual(buttonClasses);
+    expect(anchor.classList.contains("rounded-full")).toBe(true);
+    expect(anchor.classList.contains("min-h-[60px]")).toBe(true);
+  });
 
   test("disabled sets the native attribute and still renders the label", async () => {
     await mount(createElement(Button, { disabled: true }, "Leave"));

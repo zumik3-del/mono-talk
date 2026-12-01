@@ -319,6 +319,52 @@ async function dispatchBeforeUnload(): Promise<Event> {
   return event;
 }
 
+function byTestId(id: string): HTMLButtonElement {
+  const element = container.querySelector<HTMLButtonElement>(
+    `[data-testid="${id}"]`,
+  );
+  if (element === null) {
+    throw new Error(`missing ${id}`);
+  }
+  return element;
+}
+
+function dock(): HTMLElement {
+  const element = byTestId("mute-button").parentElement;
+  if (element === null) {
+    throw new Error("the mute button must sit inside the dock");
+  }
+  return element;
+}
+
+function expectClass(element: Element, names: readonly string[]): void {
+  for (const name of names) {
+    expect({ class: name, present: element.classList.contains(name) }).toEqual({
+      class: name,
+      present: true,
+    });
+  }
+}
+
+function precedes(earlier: Element, later: Element): boolean {
+  return (
+    (earlier.compareDocumentPosition(later) &
+      globalThis.Node.DOCUMENT_POSITION_FOLLOWING) !==
+    0
+  );
+}
+
+async function press(target: Element): Promise<void> {
+  await act(async () => {
+    target.dispatchEvent(
+      new globalThis.window.MouseEvent("click", {
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  });
+}
+
 describe("RoomScreen tap-to-join", () => {
   test("mounting the call route joins once, with no join button", async () => {
     await render("room-1");
@@ -545,5 +591,133 @@ describe("in-call reload guard (#2824)", () => {
     expect(onlySession().getSnapshot().phase).toBe("left");
     expect(navigations).toEqual(["/rooms"]);
     expect(unloadHandlers.size).toBe(0);
+  });
+});
+
+describe("in-call cradle dock (#2897)", () => {
+  test("one section hosts the circle first and the dock second", async () => {
+    await render("room-1");
+    await settle();
+
+    const indicator = container.querySelector<HTMLElement>(
+      '[data-testid="transmit-indicator"]',
+    );
+    expect(indicator).not.toBeNull();
+    const section = indicator?.parentElement ?? null;
+    expect(section).not.toBeNull();
+    expect(section?.tagName).toBe("SECTION");
+    expectClass(section as Element, ["flex", "flex-col", "items-center"]);
+    expect(section?.children).toHaveLength(2);
+    expect(section?.firstElementChild).toBe(indicator);
+    expect(section?.children[1]).toBe(dock());
+    expectClass(indicator as Element, ["h-44", "w-44"]);
+  });
+
+  test("the dock carries the welded pill shell classes", async () => {
+    await render("room-1");
+    await settle();
+
+    expectClass(dock(), [
+      "-mt-7",
+      "flex",
+      "items-center",
+      "gap-1",
+      "rounded-full",
+      "border",
+      "border-line",
+      "bg-surface-panel",
+      "p-1",
+      "shadow-lg",
+    ]);
+  });
+
+  test("the dock holds mute, an aria-hidden 1px divider and leave in that order", async () => {
+    await render("room-1");
+    await settle();
+
+    const shell = dock();
+    expect(shell.children).toHaveLength(3);
+    const [mute, divider, leave] = Array.from(shell.children);
+    expect(mute?.getAttribute("data-testid")).toBe("mute-button");
+    expect(leave?.getAttribute("data-testid")).toBe("leave-button");
+    expect(divider?.tagName).toBe("SPAN");
+    expect(divider?.getAttribute("aria-hidden")).toBe("true");
+    expectClass(divider as Element, ["h-6", "w-px", "shrink-0", "self-center", "bg-line"]);
+    expect(precedes(mute as Element, divider as Element)).toBe(true);
+    expect(precedes(divider as Element, leave as Element)).toBe(true);
+  });
+
+  test("both dock actions are 60px pills and never square 44px buttons", async () => {
+    await render("room-1");
+    await settle();
+
+    for (const id of ["mute-button", "leave-button"]) {
+      const action = byTestId(id);
+      expectClass(action, ["rounded-full", "min-h-[60px]"]);
+      expect(action.classList.contains("rounded-lg")).toBe(false);
+      expect(action.classList.contains("min-h-11")).toBe(false);
+    }
+    expectClass(byTestId("leave-button"), [
+      "border-transparent",
+      "bg-transparent",
+      "text-secondary",
+    ]);
+  });
+
+  test("mute keeps aria-pressed and swaps label and variant with the mute state", async () => {
+    await render("room-1");
+    await settle();
+
+    const mute = byTestId("mute-button");
+    expect(mute.getAttribute("aria-pressed")).toBe("false");
+    expect(mute.textContent).toBe("Mute");
+    expectClass(mute, ["border-line-strong", "bg-surface-raised", "text-primary"]);
+    expect(mute.classList.contains("border-danger-line")).toBe(false);
+
+    await press(mute);
+    expect(onlySession().controller.getSnapshot().isMuted).toBe(true);
+    const muted = byTestId("mute-button");
+    expect(muted.getAttribute("aria-pressed")).toBe("true");
+    expect(muted.textContent).toBe("Unmute");
+    expectClass(muted, ["border-danger-line", "bg-transparent", "text-danger-fg"]);
+    expect(muted.classList.contains("border-line-strong")).toBe(false);
+
+    await press(muted);
+    expect(onlySession().controller.getSnapshot().isMuted).toBe(false);
+    const unmuted = byTestId("mute-button");
+    expect(unmuted.getAttribute("aria-pressed")).toBe("false");
+    expect(unmuted.textContent).toBe("Mute");
+    expectClass(unmuted, ["border-line-strong", "bg-surface-raised", "text-primary"]);
+  });
+
+  test("leave still calls leave() exactly once", async () => {
+    await render("room-1");
+    await settle();
+
+    await press(byTestId("leave-button"));
+    await settle();
+
+    expect(leaveCalls).toBe(1);
+    expect(navigations).toEqual(["/rooms"]);
+  });
+
+  test("an error callout follows the dock and precedes the riders card", async () => {
+    await render("room-1");
+    await settle();
+
+    await act(async () => {
+      onlySession().controller.notifyPermissionDenied();
+    });
+
+    const callout = container.querySelector<HTMLElement>('main [role="alert"]');
+    expect(callout).not.toBeNull();
+    expect(callout?.textContent).toContain("Microphone blocked");
+    expect(callout?.parentElement?.tagName).toBe("MAIN");
+    const riders = container.querySelector<HTMLElement>(
+      '[data-testid="participants"]',
+    );
+    expect(riders).not.toBeNull();
+    expect(precedes(dock(), callout as Element)).toBe(true);
+    expect(precedes(callout as Element, riders as Element)).toBe(true);
   });
 });
