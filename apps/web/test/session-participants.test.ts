@@ -17,12 +17,6 @@ import type {
 import type { TransmitMachine } from "../src/transmit/machine";
 
 /**
- * The per-rider microphone state after #2869: `ParticipantView.isMutedByUser`
- * carries the rider's manual-mute decision, for the local rider from the
- * transmit latch and for a remote rider from the `mic` participant attribute.
- * The published track is muted by the hands-free gate after every pause, so it
- * is never read for this.
- *
  * The wire is stubbed (no LiveKit server in a unit test), but two things are
  * real: the session's own `LocalAudioTrack`, and the `Room` event emitter. The
  * fake `publishTrack` keeps the SDK wiring the session depends on - a track
@@ -212,7 +206,6 @@ function joinResponse(): JoinResponse {
   };
 }
 
-/** A remote rider as the session sees it: identity, name, metadata, attributes. */
 class FakeRemoteParticipant {
   isSpeaking = false;
   readonly metadata: string | undefined = undefined;
@@ -220,7 +213,6 @@ class FakeRemoteParticipant {
   constructor(
     readonly identity: string,
     readonly name: string,
-    /** Participant attributes; `{ mic: "muted" }` means "pressed Mute". */
     public attributes: Record<string, string> = {},
   ) {}
 }
@@ -228,7 +220,6 @@ class FakeRemoteParticipant {
 interface Harness {
   readonly session: Session;
   readonly publishCalls: LocalAudioTrack[];
-  /** Every `setAttributes` the session sent, in order (a copy per call). */
   readonly attributeCalls: Record<string, string>[];
 }
 
@@ -252,7 +243,6 @@ function createHarness(options: HarnessOptions = {}): Harness {
   const session = new CallSession("room-1", ME, {
     joinRoom: async () => joinResponse(),
     leaveRoom: async () => undefined,
-    // A deterministic backoff keeps the reconnect test fast.
     random: options.random ?? (() => 0),
   });
 
@@ -327,9 +317,6 @@ function createHarness(options: HarnessOptions = {}): Harness {
     }
     return undefined;
   };
-  // The mute intent is a signal-layer update and there is no server here.
-  // Record what the session sends, copying each patch so later mutations of
-  // the argument object cannot rewrite history.
   const attributeCalls: Record<string, string>[] = [];
   participant.setAttributes = async (attributes) => {
     attributeCalls.push({ ...attributes });
@@ -344,7 +331,6 @@ function settled(ms = 20): Promise<void> {
   });
 }
 
-/** Polls `predicate` until it holds or the deadline passes. */
 async function waitFor(
   predicate: () => boolean,
   timeoutMs = 2_000,
@@ -447,8 +433,6 @@ test("the local rider's mic intent follows the mute latch, not the gate", async 
   });
   expect(localView(harness.session).isMutedByUser).toBe(false);
 
-  // Speech opens the gate: the published track goes live, but a closed-then-open
-  // hands-free gate is never a manual mute.
   probe(harness.session, { at: 0, rmsDb: -20, speech: true });
   await settled();
   expect(controller.getSnapshot().state).toBe("Open");
@@ -461,19 +445,16 @@ test("the local rider's mic intent follows the mute latch, not the gate", async 
   expect(machineOf(harness.session).state).toBe("Hangover");
   expect(localView(harness.session).isMutedByUser).toBe(false);
 
-  // The hangover expires and the track is muted by the gate, not by the rider.
   probe(harness.session, { at: 1_400, rmsDb: -120 });
   await settled();
   expect(machineOf(harness.session).state).toBe("Armed");
   expect(track.isMuted).toBe(true);
   expect(localView(harness.session).isMutedByUser).toBe(false);
 
-  // The gate reopens; the latch is still unset.
   probe(harness.session, { at: 2_000, rmsDb: -20, speech: true });
   await settled();
   expect(localView(harness.session).isMutedByUser).toBe(false);
 
-  // Manual mute is the only thing that sets the intent.
   controller.requestMute();
   await settled();
   expect(controller.getSnapshot()).toMatchObject({
@@ -484,7 +465,6 @@ test("the local rider's mic intent follows the mute latch, not the gate", async 
   expect(track.isMuted).toBe(true);
   expect(localView(harness.session).isMutedByUser).toBe(true);
 
-  // Unmuting re-arms the gate and clears the intent without transmitting.
   controller.requestUnmute();
   await settled();
   expect(machineOf(harness.session).state).toBe("Armed");
@@ -511,7 +491,6 @@ test("a remote rider's mic intent follows the mic participant attribute", async 
 
   expect(view()?.name).toBe("Mira");
   expect(view()?.isLocal).toBe(false);
-  // No attribute means the rider never pressed Mute, whatever the track does.
   expect(view()?.isMutedByUser).toBe(false);
 
   // The local gate must not leak into a remote rider's row.
@@ -520,7 +499,6 @@ test("a remote rider's mic intent follows the mic participant attribute", async 
   expect(localView(harness.session).isMutedByUser).toBe(false);
   expect(view()?.isMutedByUser).toBe(false);
 
-  // The intent arrives out of band, while the publication stays VAD-muted.
   remote.attributes = { mic: "muted" };
   emitRoomEvent(
     harness.session,
@@ -531,7 +509,6 @@ test("a remote rider's mic intent follows the mic participant attribute", async 
   await settled();
   expect(view()?.isMutedByUser).toBe(true);
 
-  // Clearing the latch flips the row back without a single track event.
   remote.attributes = { mic: "on" };
   emitRoomEvent(
     harness.session,
@@ -542,24 +519,18 @@ test("a remote rider's mic intent follows the mic participant attribute", async 
   await settled();
   expect(view()?.isMutedByUser).toBe(false);
 
-  // The local rider's row still follows its own latch.
   expect(localView(harness.session).isMutedByUser).toBe(false);
 
   await harness.session.dispose();
   expect(rejections).toHaveLength(0);
 });
 
-// ------------------------------------------ publishing the mic intent attribute
-
 test("only the mute latch publishes the mic attribute, never a VAD gate move", async () => {
   const harness = createHarness();
   await harness.session.join();
 
-  // A join publishes the current intent once, after connect.
   expect(harness.attributeCalls).toEqual([{ mic: "on" }]);
 
-  // The whole gate cycle - speech, pause, hangover expiry, speech again - is
-  // transport, not a decision by the rider.
   probe(harness.session, { at: 0, rmsDb: -20, speech: true });
   await settled();
   probe(harness.session, { at: 1_000, rmsDb: -120, silence: true });
@@ -575,7 +546,6 @@ test("only the mute latch publishes the mic attribute, never a VAD gate move", a
   await settled();
   expect(harness.attributeCalls).toEqual([{ mic: "on" }, { mic: "muted" }]);
 
-  // The change detector must not echo an unchanged intent.
   harness.session.controller.requestMute();
   await settled();
   expect(harness.attributeCalls).toHaveLength(2);
@@ -601,16 +571,11 @@ test("a suspended link publishes nothing while the local row follows the live la
   await settled();
   expect(machineOf(harness.session).state).toBe("Suspended");
 
-  // A latch change during the outage is held back from the wire: `disconnected`
-  // cleared the latch until the reconnect restores it, so any write here would
-  // tell every other rider "on". Only the intent stays frozen - the rider's own
-  // row shows the tap at once, because it reads the live latch (#2872).
   harness.session.controller.requestMute();
   await settled();
   expect(harness.attributeCalls).toEqual([{ mic: "on" }]);
   expect(localView(harness.session).isMutedByUser).toBe(true);
 
-  // The reconnect restores the latch and publishes it.
   harness.session.room.emit(RoomEvent.Reconnected);
   await settled();
   expect(machineOf(harness.session).state).toBe("ManualMuted");
@@ -625,8 +590,6 @@ test("a media reconnect republishes the unchanged mic intent", async () => {
   const harness = createHarness();
   await harness.session.join();
 
-  // The rider mutes before the drop, so the intent is already on the wire and
-  // the change detector would skip an unchanged value.
   harness.session.controller.requestMute();
   await settled();
   expect(harness.attributeCalls).toEqual([{ mic: "on" }, { mic: "muted" }]);
@@ -639,9 +602,6 @@ test("a media reconnect republishes the unchanged mic intent", async () => {
   harness.session.room.emit(RoomEvent.Reconnected);
   await settled();
   expect(machineOf(harness.session).state).toBe("ManualMuted");
-  // The SDK may have resumed the media or restarted it as a brand-new join
-  // whose token carries no attributes, so the value is sent again even though
-  // the intent did not change (#2872).
   expect(harness.attributeCalls).toEqual([
     { mic: "on" },
     { mic: "muted" },
@@ -661,18 +621,13 @@ test("a reconnect that restores a cleared latch publishes it exactly once", asyn
   harness.session.room.emit(RoomEvent.Reconnecting);
   await settled();
   expect(machineOf(harness.session).state).toBe("Suspended");
-  // The drop cleared the latch; the tap is remembered for the restore.
   harness.session.controller.requestMute();
   await settled();
   expect(harness.attributeCalls).toEqual([{ mic: "on" }]);
 
-  // A full media restart: the reconnect loop rejoins and restores the latch.
   harness.session.room.emit(RoomEvent.Disconnected);
   await waitFor(() => harness.session.getSnapshot().phase === "connected");
   expect(machineOf(harness.session).state).toBe("ManualMuted");
-  // Exactly one write for the restore: restoring the latch notifies this class
-  // too, and that notification must not spend a write of its own before the
-  // forced publish sends the same value (#2872).
   expect(harness.attributeCalls).toEqual([{ mic: "on" }, { mic: "muted" }]);
 
   await harness.session.dispose();
@@ -682,8 +637,6 @@ test("a reconnect that restores a cleared latch publishes it exactly once", asyn
 test("the local row follows a tap during a suspended link in both directions", async () => {
   const harness = createHarness();
   await harness.session.join();
-  // The roster is rendered from the snapshot, so a subscriber must see the row
-  // move during the outage - not only once the reconnect lands.
   const localRows: boolean[] = [];
   const unsubscribe = harness.session.subscribe(() => {
     localRows.push(localView(harness.session).isMutedByUser);
@@ -696,15 +649,11 @@ test("the local row follows a tap during a suspended link in both directions", a
 
   harness.session.controller.requestMute();
   await settled();
-  // The local row is live while the roster is suspended...
   expect(harness.session.getSnapshot().phase).toBe("reconnecting");
   expect(localView(harness.session).isMutedByUser).toBe(true);
   expect(localRows).toContain(true);
-  // ...and the wire keeps the previous intent.
   expect(harness.attributeCalls).toEqual([{ mic: "on" }]);
 
-  // The opposite tap behaves the same way: the row tracks the live latch, the
-  // wire still writes nothing.
   harness.session.controller.requestUnmute();
   await settled();
   expect(localView(harness.session).isMutedByUser).toBe(false);
@@ -712,7 +661,6 @@ test("the local row follows a tap during a suspended link in both directions", a
 
   unsubscribe();
 
-  // The reconnect republishes whatever latch survived the outage.
   harness.session.room.emit(RoomEvent.Reconnected);
   await settled();
   expect(machineOf(harness.session).state).toBe("Armed");
@@ -730,8 +678,6 @@ test("a full reconnect republishes the unchanged latch after a fresh connect", a
   await settled();
   expect(harness.attributeCalls).toEqual([{ mic: "on" }, { mic: "muted" }]);
 
-  // A fresh connection starts with an empty attribute map, so the intent is
-  // sent again even though it did not change.
   harness.session.room.emit(RoomEvent.Disconnected);
   await waitFor(() => harness.session.getSnapshot().phase === "connected");
 

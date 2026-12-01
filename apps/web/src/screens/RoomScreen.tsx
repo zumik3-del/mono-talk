@@ -528,11 +528,6 @@ function InCall({
               </h3>
               <ul data-testid="participants" className="flex flex-col gap-2">
                 {call.participants.map((participant) => {
-                  // One derivation for both rows: the manual mute is intent and
-                  // wins over the speaking state, which for the local rider is
-                  // the gate and for a remote rider the active-speaker set. The
-                  // local row reads the live transmit latch, so it never lags
-                  // the button by a roster refresh (#2874).
                   const micState = micStateOf(
                     participant.isLocal
                       ? transmit.isMuted
@@ -583,12 +578,6 @@ function InCall({
 /** Riders-list mic states: muted is crossed out, silent/speaking share the plain icon. */
 type MicState = "muted" | "silent" | "speaking";
 
-/**
- * The single three-state meaning shared by the local and the remote rider rows
- * (#2869). `isMutedByUser` is the rider's decision; the hands-free gate muting
- * the publication is silence, not a mute. A muted rider is never "speaking",
- * so the avatar ring and the crossed icon cannot disagree.
- */
 function micStateOf(isMutedByUser: boolean, isSpeaking: boolean): MicState {
   if (isMutedByUser) {
     return "muted";

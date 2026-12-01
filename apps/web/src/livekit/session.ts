@@ -52,10 +52,6 @@ export interface ParticipantView {
   readonly pictureUrl: string | null;
   readonly isSpeaking: boolean;
   readonly isLocal: boolean;
-  /**
-   * The rider pressed Mute. Intent, never the published track's mute state: the
-   * hands-free gate mutes the publication after every pause (#2869).
-   */
   readonly isMutedByUser: boolean;
 }
 
@@ -100,20 +96,9 @@ const CONNECT_OPTIONS: RoomConnectOptions = {
   autoSubscribe: true,
 };
 
-/**
- * Participant attribute carrying the manual-mute intent (#2869). The published
- * track is muted by the hands-free gate after every pause, so a remote rider's
- * publication cannot distinguish "silent" from "pressed Mute"; the intent
- * travels out of band instead.
- */
 const MIC_ATTRIBUTE = "mic";
 type MicIntent = "muted" | "on";
 
-/**
- * Backoff for a rejected mic-intent write (#2874): 1 s, 2 s, 4 s, then give up
- * until the next latch change or forced publish. The attribute is only a view
- * for other riders, so the retries are bounded and never touch the call.
- */
 const MIC_RETRY_DELAYS_MS: readonly number[] = [1_000, 2_000, 4_000];
 
 type Listener = () => void;
@@ -189,33 +174,13 @@ export class CallSession {
   private phase: CallPhase = "prejoin";
   private errorCode: ErrorCode | null = null;
   private roomName: string | null = null;
-  /**
-   * The manual-mute intent the rider wants on the wire. Written by
-   * `publishMicIntent` and read by the single writer in `flushMicIntent`; a
-   * newer value replaces an older one that is still in flight (#2874).
-   */
   private wantedMicIntent: MicIntent | null = null;
-  /**
-   * The last intent the wire acknowledged. Recorded only after `setAttributes`
-   * settles, so a rejected write can never freeze the room's view (#2874).
-   */
   private publishedMicIntent: MicIntent | null = null;
-  /** A write is owed: the wired intent lags the wanted one, or a forced
-   * republish has not landed yet. */
   private micPublishQueued = false;
-  /** At most one `setAttributes` runs at a time (#2874). */
   private micPublishInFlight = false;
-  /** A forced republish arrived while a write was in flight and must be
-   * flushed once it settles, even if that write lands on the same value. */
   private micForcePending = false;
-  /** Spent retries for the current intent; reset by every fresh intent/force. */
   private micRetryAttempt = 0;
   private micRetryTimer: ReturnType<typeof setTimeout> | null = null;
-  /**
-   * True while a reconnect restores the latch. That path publishes the restored
-   * intent itself, so the controller notification must not send the same value
-   * first (#2872).
-   */
   private restoringLatch = false;
   private readonly unsubscribeTransmit: () => void;
 
@@ -256,8 +221,6 @@ export class CallSession {
       },
     });
 
-    // The mute latch is the only signal that reaches other riders as intent;
-    // the gate's open/close never touches the attribute (#2869).
     this.unsubscribeTransmit = this.controller.subscribe(
       this.onTransmitChanged,
     );
@@ -356,8 +319,6 @@ export class CallSession {
       }
       this.controller.notifyTrackAcquired();
       this.applyJoinMute();
-      // The attribute is set after connect and before the in-call UI: a rider
-      // who joins muted is red for everyone else from the first roster frame.
       this.publishMicIntent(true);
       this.setPhase("connected");
     } catch (error) {
@@ -409,8 +370,6 @@ export class CallSession {
     this.unsubscribeTransmit();
     this.reconnectAttempt = 0;
     this.clearRefreshTimer();
-    // The generation check cannot cancel a timer: clear it so no attribute
-    // write fires after the rider left (#2874).
     this.clearMicRetryTimer();
     await this.teardownMic();
     await this.controller.stop();
@@ -433,8 +392,6 @@ export class CallSession {
     this.leaving = true;
     this.unsubscribeTransmit();
     this.clearRefreshTimer();
-    // A timer is not covered by the generation check: drop it so no write
-    // fires after unmount (#2874).
     this.clearMicRetryTimer();
     await this.teardownMic();
     await this.controller.stop();
@@ -459,8 +416,6 @@ export class CallSession {
         if (this.leaving || this.authFailed) {
           return;
         }
-        // A pending intent retry must not fire during the outage; the
-        // reconnect force-publishes the restored latch instead (#2874).
         this.clearMicRetryTimer();
         this.controller.notifyDisconnected();
         this.setPhase("reconnecting");
@@ -477,9 +432,6 @@ export class CallSession {
           return;
         }
         this.reconnectAttempt = 0;
-        // Restores the pre-reconnect latch and always republishes the intent:
-        // the SDK may have restarted the connection as a brand-new join, whose
-        // token carries no attributes (#2872).
         this.republishAfterReconnect();
         this.setPhase("connected");
       })
@@ -496,8 +448,6 @@ export class CallSession {
         this.refreshParticipants();
       })
       .on(RoomEvent.ParticipantAttributesChanged, () => {
-        // The manual-mute intent arrives out of band; the publication's mute
-        // state is the hands-free gate, not a rider's decision (#2869).
         this.refreshParticipants();
       })
       .on(RoomEvent.TrackMuted, () => {
@@ -623,8 +573,6 @@ export class CallSession {
           }
           this.reconnectAttempt = 0;
           this.errorCode = null;
-          // Restores the pre-reconnect latch and republishes it; never opens
-          // the mic on its own.
           this.republishAfterReconnect();
           this.setPhase("connected");
           return;
@@ -677,8 +625,6 @@ export class CallSession {
     this.errorCode = authFailureCode(error);
     this.reconnectAttempt = 0;
     this.clearRefreshTimer();
-    // The session is stopped; an explicit Retry force-publishes instead of a
-    // stale timer writing to a revoked connection.
     this.clearMicRetryTimer();
     this.generation += 1;
     const generation = this.generation;
@@ -885,52 +831,24 @@ export class CallSession {
     this.controller.notifyDeviceLost();
   };
 
-  /**
-   * The manual-mute latch as the wire value. Only the latch is intent; the
-   * gate's open/close is transport, not a decision by the rider (#2869).
-   */
   private micIntent(): MicIntent {
     return this.controller.getSnapshot().isMuted ? "muted" : "on";
   }
 
-  /**
-   * Publishes the intent as a participant attribute so the other riders can
-   * tell a manual mute from a closed hands-free gate.
-   *
-   * Single writer, latest wins (#2874): at most one `setAttributes` runs at a
-   * time, and an intent that arrives while it is in flight replaces the wanted
-   * one and is flushed once the call settles, so a burst ends with the last
-   * intent on the wire. A rejected write keeps the wanted intent and is retried
-   * with a capped backoff (`MIC_RETRY_DELAYS_MS`); after that the next latch
-   * change or forced publish tries again.
-   *
-   * `force` republishes the current value after a connect/reconnect, where the
-   * room may have lost the previous state. The attribute is a view for other
-   * riders, never a precondition for the call, the gate or the latch, so a
-   * failure is logged and swallowed.
-   */
   private publishMicIntent(force = false): void {
     if (this.controller.getSnapshot().state === "Suspended") {
-      // The link is down and `disconnected` cleared the latch, so any write
-      // here would tell the room "on". Every caller republishes once the
-      // reconnect has restored the latch (#2872).
       return;
     }
     const intent = this.micIntent();
     this.wantedMicIntent = intent;
-    // A fresh intent (or a forced publish) supersedes a scheduled retry: flush
-    // now and start the backoff over.
     this.micRetryAttempt = 0;
     this.clearMicRetryTimer();
     if (force) {
-      // Survives a rejection so the retry still sends a value that already
-      // matches `publishedMicIntent` (a reconnect may have wiped it).
       this.micForcePending = true;
     }
     this.micPublishQueued =
       this.micForcePending || intent !== this.publishedMicIntent;
     if (this.micPublishInFlight) {
-      // The write in flight flushes the latest wanted intent when it settles.
       return;
     }
     if (!this.micPublishQueued) {
@@ -939,11 +857,6 @@ export class CallSession {
     void this.flushMicIntent();
   }
 
-  /**
-   * Sends the wanted intent when a write is owed. Callers only arm the queue
-   * and in-flight flags; this method is the one owner of `setAttributes`, which
-   * is what keeps a burst from interleaving two writes (#2874).
-   */
   private async flushMicIntent(): Promise<void> {
     if (
       this.micPublishInFlight ||
@@ -962,8 +875,6 @@ export class CallSession {
       return;
     }
     this.micPublishInFlight = true;
-    // Consume the obligation this write satisfies; a forced publish that
-    // arrives while it is in flight sets the flag again.
     const forced = this.micForcePending;
     this.micForcePending = false;
     let published = false;
@@ -971,13 +882,10 @@ export class CallSession {
       await this.room.localParticipant.setAttributes({
         [MIC_ATTRIBUTE]: intent,
       });
-      // Only a settled write counts as published: recording it before the call
-      // would make every later publish a no-op after a rejection (#2874).
       this.publishedMicIntent = intent;
       this.micRetryAttempt = 0;
       published = true;
     } catch (error) {
-      // One log per intent, not per retry.
       if (this.micRetryAttempt === 0) {
         console.warn("could not publish the mic intent", error);
       }
@@ -985,13 +893,10 @@ export class CallSession {
       this.micPublishInFlight = false;
     }
     if (!published) {
-      // A rejected forced write is still owed even though the wanted value may
-      // equal the cached one; keep both and retry later.
       this.micForcePending = forced || this.micForcePending;
       this.micPublishQueued =
         this.micForcePending ||
         this.wantedMicIntent !== this.publishedMicIntent;
-      // A stopped call publishes nothing more.
       if (this.micPublishQueued && !this.leaving && !this.authFailed) {
         this.scheduleMicRetry();
       }
@@ -1000,20 +905,16 @@ export class CallSession {
     this.micPublishQueued =
       this.micForcePending || this.wantedMicIntent !== this.publishedMicIntent;
     if (this.micPublishQueued && !this.leaving) {
-      // A newer intent (or a forced republish) arrived while this one was in
-      // flight; send the latest value now.
       void this.flushMicIntent();
     }
   }
 
   private scheduleMicRetry(): void {
     if (this.controller.getSnapshot().state === "Suspended") {
-      // The reconnect force-publishes the restored intent; no retry races it.
       return;
     }
     const delayMs = MIC_RETRY_DELAYS_MS[this.micRetryAttempt];
     if (delayMs === undefined) {
-      // Bounded: give up until the next latch change or forced publish.
       return;
     }
     this.micRetryAttempt += 1;
@@ -1031,16 +932,6 @@ export class CallSession {
     }
   }
 
-  /**
-   * Restores the pre-reconnect latch and republishes the intent in one write.
-   *
-   * A media reconnect is either a resume, where the server keeps the
-   * participant and its attributes, or a full SDK restart (`sendLeave` plus a
-   * fresh join whose token carries no attributes), so the intent is always
-   * sent again. The controller notification is wrapped because restoring the
-   * latch also notifies this class, which would otherwise publish the same
-   * value first (#2869, #2872).
-   */
   private republishAfterReconnect(): void {
     this.restoringLatch = true;
     try {
@@ -1051,18 +942,7 @@ export class CallSession {
     this.publishMicIntent(true);
   }
 
-  /**
-   * The controller publishes a new snapshot for every gate move as well, so
-   * this only reacts to a change of the latch: VAD open/close must never reach
-   * the attribute.
-   */
   private readonly onTransmitChanged = (): void => {
-    // While the link is down, the roster still follows the live latch - a tap
-    // during the outage must show on the local row at once - but nothing is
-    // published: `disconnected` clears the latch until `reconnected` restores
-    // it (design §8.4), and a write here would flip every other rider's view
-    // of this rider to "on". The reconnect republishes the restored latch, and
-    // that restore is its single write (#2869, #2872).
     if (
       this.controller.getSnapshot().state === "Suspended" ||
       this.restoringLatch
@@ -1070,8 +950,6 @@ export class CallSession {
       this.refreshParticipants();
       return;
     }
-    // Compare against the wanted intent: a failed publish must not make a
-    // later toggle back to the previously published value a no-op (#2874).
     if (this.micIntent() === this.wantedMicIntent) {
       return;
     }

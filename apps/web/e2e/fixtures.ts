@@ -123,9 +123,6 @@ export function mintLiveKitToken(identity: string, name: string): string {
         roomJoin: true,
         canPublish: true,
         canSubscribe: true,
-        // The client publishes the manual-mute intent as a participant
-        // attribute; without this grant the e2e server rejects the update and
-        // the riders list silently falls back to "never pressed Mute" (#2870).
         canUpdateOwnMetadata: true,
         canPublishData: false,
       },

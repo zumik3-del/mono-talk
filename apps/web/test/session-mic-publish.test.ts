@@ -18,24 +18,6 @@ import {
 } from "livekit-client";
 import type { CallSession as CallSessionType } from "../src/livekit/session";
 
-/**
- * The mic-intent publish state machine after #2874: one writer at a time,
- * latest intent wins, a rejected write backs off 1 s / 2 s / 4 s and then gives
- * up until the next latch change, and no retry survives leaving, disposing or
- * a dropped link.
- *
- * Each test opens a write and settles it itself, so "in flight" and "rejected"
- * are choices of the test and never a matter of timing. The retry ladder runs on
- * a real 1 s / 2 s / 4 s schedule, so the tests that need it install fake timers
- * (and only after `join()` has finished on the real clock) and restore them in
- * `afterEach`.
- *
- * The wire is stubbed (no LiveKit server in a unit test), but the session's own
- * `LocalAudioTrack`, the transmit controller and its state machine are real.
- */
-
-// Vite turns this import into a URL; Bun cannot resolve the `?worker&url`
-// query, so shim it before the session module is loaded.
 Bun.plugin({
   name: "vite-worker-url",
   setup(build) {
@@ -162,7 +144,6 @@ class FakeAudioContext {
   }
 }
 
-/** `new AudioContext(...)` must construct, so install a factory function. */
 function createAudioContext(): FakeAudioContext {
   return new FakeAudioContext();
 }
@@ -200,7 +181,6 @@ function joinResponse(): JoinResponse {
   return {
     token: "token",
     url: "wss://livekit.invalid",
-    // Far enough out that the proactive refresh timer does not fire mid-test.
     expiresAt: new Date(Date.now() + 60 * 60_000).toISOString(),
     room: {
       id: "room-1",
@@ -231,7 +211,6 @@ function deferred(): Deferred {
   return { promise, resolve, reject };
 }
 
-/** One `setAttributes` the session sent, pending until the test settles it. */
 interface AttributeWrite {
   readonly value: string | undefined;
   resolve(): void;
@@ -240,7 +219,6 @@ interface AttributeWrite {
 
 interface Harness {
   readonly session: Session;
-  /** Every attribute write, in call order; each stays open until settled. */
   readonly writes: AttributeWrite[];
 }
 
@@ -250,7 +228,6 @@ function createHarness(): Harness {
   const session = new CallSession("room-1", ME, {
     joinRoom: async () => joinResponse(),
     leaveRoom: async () => undefined,
-    // A deterministic backoff keeps the reconnect paths fast.
     random: () => 0,
   });
 
@@ -305,8 +282,6 @@ function createHarness(): Harness {
     return undefined;
   };
 
-  // Every write stays open until the test decides how the wire answers, which
-  // is what makes "in flight" and "rejected" deterministic instead of a race.
   const writes: AttributeWrite[] = [];
   participant.setAttributes = (attributes) => {
     const gate = deferred();
@@ -321,43 +296,28 @@ function createHarness(): Harness {
   return { session, writes };
 }
 
-/** `could not publish the mic intent` logs, one per intent by design. */
 function warnCount(): number {
   return warnSpy.mock.calls.filter(
     ([message]) => message === WARN_MESSAGE,
   ).length;
 }
 
-/** Real-clock wait, used by the join path before the fake clock is installed. */
 function settled(ms = 20): Promise<void> {
   return new Promise((resolve) => {
     setTimeout(resolve, ms);
   });
 }
 
-/**
- * Drains the promise continuations the session has pending. Under fake timers
- * no clock tick advances them, so the chain is stepped by yielding the
- * microtask queue a few times (the publish machine is only a handful of hops
- * deep); a single `await` is not enough for a rejection handler that schedules
- * a retry.
- */
 async function flush(): Promise<void> {
   for (let turn = 0; turn < 20; turn += 1) {
     await Promise.resolve();
   }
 }
 
-/**
- * Installs fake timers for the retry ladder. Installed only after `join()`, so
- * the connect path (and the token refresh it schedules) stays on the real
- * clock and its timer is not part of the fake registry.
- */
 function useRetryClock(): void {
   jest.useFakeTimers();
 }
 
-/** Advances the retry ladder and lets the writes it triggers settle. */
 async function advance(ms: number): Promise<void> {
   jest.advanceTimersByTime(ms);
   await flush();
@@ -397,7 +357,6 @@ afterAll(() => {
   delete (navigator as unknown as { mediaDevices?: unknown }).mediaDevices;
 });
 
-/** Joins and settles the join-time forced write, leaving `publishedMicIntent` "on". */
 async function joined(): Promise<Harness> {
   const harness = createHarness();
   await harness.session.join();
@@ -408,8 +367,6 @@ async function joined(): Promise<Harness> {
   return harness;
 }
 
-// ------------------------------------------------- retry after a rejection
-
 test("a rejected write is retried after 1 s with one log for the intent", async () => {
   const harness = await joined();
   useRetryClock();
@@ -418,12 +375,10 @@ test("a rejected write is retried after 1 s with one log for the intent", async 
   await flush();
   expect(harness.writes.map((write) => write.value)).toEqual(["on", "muted"]);
 
-  // The wire refuses the write: the intent stays wanted and is owed again.
   harness.writes[1]?.reject(new Error("signalling down"));
   await flush();
   expect(warnCount()).toBe(1);
 
-  // Nothing fires before the first rung of the ladder.
   await advance(999);
   expect(harness.writes).toHaveLength(2);
 
@@ -433,13 +388,11 @@ test("a rejected write is retried after 1 s with one log for the intent", async 
     "muted",
     "muted",
   ]);
-  // One log per intent, not per attempt.
   expect(warnCount()).toBe(1);
 
   harness.writes[2]?.resolve();
   await flush();
   expect(harness.writes).toHaveLength(3);
-  // The intent is on the wire, so the ladder stops instead of ticking on.
   await advance(60_000);
   expect(harness.writes).toHaveLength(3);
   expect(warnCount()).toBe(1);
@@ -453,7 +406,6 @@ test("a burst during an in-flight write collapses to the last intent", async () 
   await harness.session.join();
   await settled();
 
-  // The join-time forced publish is still in flight: the rider taps during it.
   expect(harness.writes.map((write) => write.value)).toEqual(["on"]);
 
   harness.session.controller.requestMute();
@@ -463,17 +415,12 @@ test("a burst during an in-flight write collapses to the last intent", async () 
   harness.session.controller.requestMute();
   await flush();
 
-  // Single writer: the burst queues behind the write in flight instead of
-  // starting writes of its own.
   expect(harness.writes.map((write) => write.value)).toEqual(["on"]);
 
-  // The slow write lands ("on"), and exactly one write follows with the intent
-  // the burst ended on.
   harness.writes[0]?.resolve();
   await flush();
   expect(harness.writes.map((write) => write.value)).toEqual(["on", "muted"]);
 
-  // Once that write settles, no superseded value is written afterwards.
   harness.writes[1]?.resolve();
   await flush();
   expect(harness.writes.map((write) => write.value)).toEqual(["on", "muted"]);
@@ -487,8 +434,6 @@ test("a rejected forced republish retries the same value after a reconnect", asy
   const harness = await joined();
   useRetryClock();
 
-  // A media drop and its restore: the SDK may have lost the attribute, so the
-  // unchanged intent is sent again.
   harness.session.room.emit(RoomEvent.Reconnecting);
   await flush();
   expect(harness.session.controller.getSnapshot().state).toBe("Suspended");
@@ -502,7 +447,6 @@ test("a rejected forced republish retries the same value after a reconnect", asy
   expect(warnCount()).toBe(1);
 
   await advance(1_000);
-  // The retry re-sends a value that already equals the cached published intent.
   expect(harness.writes.map((write) => write.value)).toEqual(["on", "on", "on"]);
   harness.writes[2]?.resolve();
   await flush();
@@ -521,7 +465,6 @@ test("a still-rejecting write stops after 1 s / 2 s / 4 s", async () => {
   harness.session.controller.requestMute();
   await flush();
 
-  // The initial write plus the three rungs of the ladder, all rejected.
   harness.writes[1]?.reject(new Error("down 1"));
   await flush();
   await advance(1_000);
@@ -543,13 +486,10 @@ test("a still-rejecting write stops after 1 s / 2 s / 4 s", async () => {
   harness.writes[4]?.reject(new Error("down 4"));
   await flush();
 
-  // Bounded: the ladder is spent and stays spent however long the call runs.
   await advance(600_000);
   expect(harness.writes).toHaveLength(5);
   expect(warnCount()).toBe(1);
 
-  // The wire still says "on", so unmuting owes nothing; muting again publishes
-  // at once and starts the ladder over.
   harness.session.controller.requestUnmute();
   await flush();
   expect(harness.writes).toHaveLength(5);
@@ -567,8 +507,6 @@ test("a still-rejecting write stops after 1 s / 2 s / 4 s", async () => {
   expect(rejections).toHaveLength(0);
 });
 
-// ------------------------------------------ cancelling a pending retry
-
 test("leave() drops a scheduled retry so no write follows the rider out", async () => {
   const harness = await joined();
   useRetryClock();
@@ -577,13 +515,10 @@ test("leave() drops a scheduled retry so no write follows the rider out", async 
   await flush();
   harness.writes[1]?.reject(new Error("down"));
   await flush();
-  // One pending retry on the fake clock (the token refresh is a real timer made
-  // before the fake clock was installed, so it is not counted here).
   expect(jest.getTimerCount()).toBe(1);
 
   await harness.session.leave();
   expect(harness.session.getSnapshot().phase).toBe("left");
-  // The timer is cleared, not merely ignored by a generation check.
   expect(jest.getTimerCount()).toBe(0);
 
   await advance(60_000);
@@ -623,8 +558,6 @@ test("a pending retry waits out the outage and the reconnect republishes the lat
   await flush();
   expect(jest.getTimerCount()).toBe(1);
 
-  // The link drops with a retry pending; the outage clears it instead of
-  // racing the reconnect with a stale write.
   harness.session.room.emit(RoomEvent.Reconnecting);
   await flush();
   expect(harness.session.controller.getSnapshot().state).toBe("Suspended");
@@ -633,7 +566,6 @@ test("a pending retry waits out the outage and the reconnect republishes the lat
   await advance(60_000);
   expect(harness.writes).toHaveLength(2);
 
-  // The reconnect restores the latch ("muted") and force-publishes it.
   harness.session.room.emit(RoomEvent.Reconnected);
   await flush();
   expect(harness.session.controller.getSnapshot().state).toBe("ManualMuted");
@@ -645,7 +577,6 @@ test("a pending retry waits out the outage and the reconnect republishes the lat
   harness.writes[2]?.resolve();
   await flush();
 
-  // No stale retry is left behind the force publish.
   await advance(60_000);
   expect(harness.writes).toHaveLength(3);
   expect(warnCount()).toBe(1);
