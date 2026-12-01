@@ -14,17 +14,37 @@ export type ButtonVariant =
   | "danger-quiet"
   | "ghost";
 
-/** Control size; all sizes keep the 44px (min-h-11) tap target. */
-export type ButtonSize = "xs" | "sm" | "md";
+/** Control size; `xs`/`sm`/`md` keep the 44px tap target, `lg` raises it to 60px. */
+export type ButtonSize = "xs" | "sm" | "md" | "lg";
+
+/** Corner treatment; `square` is `rounded-lg`, `pill` is fully rounded. */
+export type ButtonShape = "square" | "pill";
+
+const SHAPES: Readonly<Record<ButtonShape, string>> = {
+  square: "rounded-lg",
+  pill: "rounded-full",
+};
+
+const HEIGHTS: Readonly<Record<ButtonSize, string>> = {
+  xs: "min-h-11",
+  sm: "min-h-11",
+  md: "min-h-11",
+  lg: "min-h-[60px]",
+};
 
 /**
- * Classes shared by every button flavour: 44px minimum tap target, a single
- * focus-visible ring, one hover/active transition and the disabled/busy look.
+ * Classes shared by every button flavour: the height slot for `size`, the
+ * corner slot for `shape`, a single focus-visible ring, one hover/active
+ * transition and the disabled/busy look.
  */
-const BASE =
-  "inline-flex min-h-11 items-center justify-center gap-2 rounded-lg border font-semibold transition-colors select-none " +
-  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2 focus-visible:ring-offset-surface " +
-  "disabled:cursor-not-allowed disabled:opacity-50 aria-busy:cursor-progress aria-busy:opacity-60";
+function baseClasses(size: ButtonSize, shape: ButtonShape): string {
+  return (
+    `inline-flex ${HEIGHTS[size]} items-center justify-center gap-2 ` +
+    `${SHAPES[shape]} border font-semibold transition-colors select-none ` +
+    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2 focus-visible:ring-offset-surface " +
+    "disabled:cursor-not-allowed disabled:opacity-50 aria-busy:cursor-progress aria-busy:opacity-60"
+  );
+}
 
 const VARIANTS: Readonly<Record<ButtonVariant, string>> = {
   primary:
@@ -43,6 +63,7 @@ const SIZES: Readonly<Record<ButtonSize, string>> = {
   xs: "px-2.5 text-xs",
   sm: "px-3 text-sm",
   md: "px-4 text-sm",
+  lg: "px-4 text-sm",
 };
 
 interface ButtonBaseProps {
@@ -50,6 +71,8 @@ interface ButtonBaseProps {
   readonly variant?: ButtonVariant;
   /** Size; defaults to `sm`. */
   readonly size?: ButtonSize;
+  /** Corner treatment; defaults to `square`. */
+  readonly shape?: ButtonShape;
   /** Disables the control and shows a spinner beside the label. */
   readonly busy?: boolean;
   /** Extra classes appended to the variant's token classes. */
@@ -109,17 +132,24 @@ export function Button(props: ButtonProps): ReactElement {
   const {
     variant = "primary",
     size = "sm",
+    shape = "square",
     busy = false,
     className,
     children,
   } = props;
-  const classes = cn(BASE, VARIANTS[variant], SIZES[size], className);
+  const classes = cn(
+    baseClasses(size, shape),
+    VARIANTS[variant],
+    SIZES[size],
+    className,
+  );
 
   if (props.href !== undefined) {
     const {
       href,
       variant: _variant,
       size: _size,
+      shape: _shape,
       busy: _busy,
       className: _className,
       testId,
@@ -144,6 +174,7 @@ export function Button(props: ButtonProps): ReactElement {
   const {
     variant: _variant,
     size: _size,
+    shape: _shape,
     busy: _busy,
     className: _className,
     testId,

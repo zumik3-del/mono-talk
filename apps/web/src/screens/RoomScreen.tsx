@@ -458,7 +458,7 @@ function InCall({
               </Callout>
             ) : null}
 
-            <section className="flex flex-col items-center gap-4 py-4">
+            <section className="flex flex-col items-center py-4">
               <div
                 data-testid="transmit-indicator"
                 data-state={transmit.state}
@@ -468,6 +468,37 @@ function InCall({
                 <span className={`px-4 text-lg font-semibold ${tone.text}`}>
                   {t(status.key)}
                 </span>
+              </div>
+              <div className="-mt-7 flex max-w-full items-center gap-1 rounded-full border border-line bg-surface-panel p-1 shadow-lg">
+                <Button
+                  shape="pill"
+                  size="lg"
+                  variant={transmit.isMuted ? "danger-quiet" : "secondary"}
+                  testId="mute-button"
+                  aria-pressed={transmit.isMuted}
+                  onClick={() => {
+                    if (transmit.isMuted) {
+                      session.controller.requestUnmute();
+                    } else {
+                      session.controller.requestMute();
+                    }
+                  }}
+                >
+                  {transmit.isMuted ? t("callUnmute") : t("callMute")}
+                </Button>
+                <span
+                  aria-hidden="true"
+                  className="h-6 w-px shrink-0 self-center bg-line"
+                />
+                <Button
+                  shape="pill"
+                  size="lg"
+                  variant="ghost"
+                  testId="leave-button"
+                  onClick={leave}
+                >
+                  {t("callLeave")}
+                </Button>
               </div>
             </section>
 
@@ -495,32 +526,6 @@ function InCall({
                 {error.hint === null ? undefined : t(error.hint)}
               </Callout>
             ) : null}
-
-            <section className="flex gap-2">
-              <Button
-                variant={transmit.isMuted ? "danger-quiet" : "secondary"}
-                className="flex-1"
-                testId="mute-button"
-                aria-pressed={transmit.isMuted}
-                onClick={() => {
-                  if (transmit.isMuted) {
-                    session.controller.requestUnmute();
-                  } else {
-                    session.controller.requestMute();
-                  }
-                }}
-              >
-                {transmit.isMuted ? t("callUnmute") : t("callMute")}
-              </Button>
-              <Button
-                variant="secondary"
-                className="flex-1"
-                testId="leave-button"
-                onClick={leave}
-              >
-                {t("callLeave")}
-              </Button>
-            </section>
 
             <Card padding="md">
               <h3 className="mb-3 text-sm font-semibold uppercase tracking-wide text-muted">
