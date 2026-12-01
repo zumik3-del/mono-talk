@@ -85,6 +85,7 @@ apps/
 packages/
   shared/       Wire types, response schemas, config names
 deploy/         nginx and deployment assets
+docs/           architecture, development, configuration, deployment
 ```
 
 ## Development setup
