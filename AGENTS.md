@@ -18,6 +18,10 @@ Dev: `bun install && bun run migrate && bun run dev`.
   (real LiveKit + Chromium; HTTP API stubbed).
 
 ## Conventions
+- **No comments in code.** No line, block or JSDoc comments in sources, tests,
+  configs or scripts — names, types and structure carry the meaning. The only
+  exception is a directive a tool requires (`// @ts-expect-error`,
+  `eslint-disable`), and only where removing it breaks the tool.
 - Reuse primitives from `apps/web/src/components/ui`; do not restyle inline.
 - Colour only via tokens in `apps/web/src/theme/`; raw palette classes fail
   `theme-palette-gate.test.ts`.
