@@ -289,6 +289,17 @@ async function rerender(roomId: string): Promise<void> {
   });
 }
 
+async function unmount(): Promise<void> {
+  const mounted = root;
+  if (mounted === null) {
+    throw new Error("render() must run first");
+  }
+  await act(async () => {
+    mounted.unmount();
+  });
+  root = null;
+}
+
 /** Flushes the join promise chain and the deferred-dispose timer. */
 async function settle(): Promise<void> {
   await act(async () => {
@@ -344,6 +355,52 @@ function expectClass(element: Element, names: readonly string[]): void {
       present: true,
     });
   }
+}
+
+function classNames(element: Element): string[] {
+  return Array.from(element.classList).sort();
+}
+
+const WIDTH_PREFIXES: readonly string[] = [
+  "w-",
+  "max-w-",
+  "min-w-",
+  "size-",
+  "basis-",
+  "flex-1",
+  "flex-auto",
+  "flex-none",
+  "shrink",
+  "grow",
+];
+
+function widthClassNames(element: Element): string[] {
+  return classNames(element).filter((name) =>
+    WIDTH_PREFIXES.some((prefix) => name.startsWith(prefix)),
+  );
+}
+
+function dockWidths(): Readonly<Record<"dock" | "mute" | "leave", string[]>> {
+  return {
+    dock: widthClassNames(dock()),
+    mute: widthClassNames(byTestId("mute-button")),
+    leave: widthClassNames(byTestId("leave-button")),
+  };
+}
+
+const VARIANT_CLASSES: readonly string[] = [
+  "border-line-strong",
+  "bg-surface-raised",
+  "text-primary",
+  "hover:bg-surface-sunken",
+  "border-danger-line",
+  "bg-transparent",
+  "text-danger-fg",
+  "hover:bg-danger-wash",
+];
+
+function outsideVariantClasses(element: Element): string[] {
+  return classNames(element).filter((name) => !VARIANT_CLASSES.includes(name));
 }
 
 function precedes(earlier: Element, later: Element): boolean {
@@ -719,5 +776,74 @@ describe("in-call cradle dock (#2897)", () => {
     expect(riders).not.toBeNull();
     expect(precedes(dock(), callout as Element)).toBe(true);
     expect(precedes(callout as Element, riders as Element)).toBe(true);
+  });
+});
+
+describe("fixed dock width (#2900)", () => {
+  test("the dock and both actions carry fixed width classes", async () => {
+    await render("room-1");
+    await settle();
+
+    expect(dockWidths()).toEqual({
+      dock: ["max-w-full", "w-[20rem]"],
+      mute: ["flex-1"],
+      leave: ["w-[5.25rem]"],
+    });
+  });
+
+  test("a mute toggle changes no width class anywhere in the dock", async () => {
+    await render("room-1");
+    await settle();
+
+    const shell = classNames(dock());
+    const leave = classNames(byTestId("leave-button"));
+    const muteOutsideVariant = outsideVariantClasses(byTestId("mute-button"));
+    const widths = dockWidths();
+    expect(byTestId("mute-button").textContent).toBe("Mute");
+
+    await press(byTestId("mute-button"));
+    expect(byTestId("mute-button").textContent).toBe("Unmute");
+    expect(classNames(dock())).toEqual(shell);
+    expect(classNames(byTestId("leave-button"))).toEqual(leave);
+    expect(outsideVariantClasses(byTestId("mute-button"))).toEqual(
+      muteOutsideVariant,
+    );
+    expect(dockWidths()).toEqual(widths);
+
+    await press(byTestId("mute-button"));
+    expect(byTestId("mute-button").textContent).toBe("Mute");
+    expect(classNames(dock())).toEqual(shell);
+    expect(classNames(byTestId("leave-button"))).toEqual(leave);
+    expect(outsideVariantClasses(byTestId("mute-button"))).toEqual(
+      muteOutsideVariant,
+    );
+    expect(dockWidths()).toEqual(widths);
+  });
+
+  test("en and ru differ in labels only, never in width classes", async () => {
+    await render("room-1");
+    await settle();
+
+    expect(byTestId("mute-button").textContent).toBe("Mute");
+    expect(byTestId("leave-button").textContent).toBe("Leave");
+    const en = {
+      dock: classNames(dock()),
+      widths: dockWidths(),
+    };
+    await unmount();
+
+    globalThis.localStorage.setItem("mono-talk.locale", "ru");
+    await render("room-1");
+    await settle();
+
+    expect(byTestId("mute-button").textContent).toBe("Выключить микрофон");
+    expect(byTestId("leave-button").textContent).toBe("Выйти");
+    expect(classNames(dock())).toEqual(en.dock);
+    expect(dockWidths()).toEqual(en.widths);
+
+    await press(byTestId("mute-button"));
+    expect(byTestId("mute-button").textContent).toBe("Включить микрофон");
+    expect(classNames(dock())).toEqual(en.dock);
+    expect(dockWidths()).toEqual(en.widths);
   });
 });

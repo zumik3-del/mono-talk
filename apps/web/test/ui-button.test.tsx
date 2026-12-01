@@ -176,7 +176,7 @@ describe("Button button flavour", () => {
     await mount(createElement(Button, { size: "lg" }, "Leave"));
 
     const element = button();
-    expectClasses(element, ["min-h-[60px]", "px-4", "text-sm"]);
+    expectClasses(element, ["min-h-[60px]", "px-3", "text-sm"]);
     expect(element.classList.contains("min-h-11")).toBe(false);
   });
 
