@@ -40,6 +40,7 @@ function errorEnvelope(code: string): unknown {
 const ROOM = {
   id: E2E_ROOM_ID,
   name: E2E_ROOM_NAME,
+  kind: "event",
   ownerUserId: E2E_IDENTITY,
   memberCount: 1,
   activeCount: 0,
