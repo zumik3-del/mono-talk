@@ -3,6 +3,9 @@ import type { MeResponse } from "@mono-talk/shared";
 import { fetchMe, logout } from "./api/auth";
 import { ApiRequestError } from "./api/client";
 import { AuthShell } from "./components/AuthShell";
+import { Button } from "./components/ui/Button";
+import { Callout } from "./components/ui/Callout";
+import { SECTION_TITLE } from "./components/ui/heading";
 import { useI18n } from "./i18n";
 import { AdminScreen } from "./screens/AdminScreen";
 import { LoginScreen } from "./screens/LoginScreen";
@@ -64,40 +67,6 @@ function matchRoomId(pathname: string): string | null {
   } catch {
     return null;
   }
-}
-
-function ForbiddenScreen({
-  onBack,
-  onLogout,
-}: {
-  readonly onBack: () => void;
-  readonly onLogout: () => void;
-}) {
-  const { t } = useI18n();
-  return (
-    <div className="min-h-screen bg-slate-950 text-slate-100">
-      <main className="mx-auto flex min-h-screen max-w-md flex-col justify-center gap-4 px-5 py-8">
-        <h1 className="text-2xl font-semibold">{t("forbiddenTitle")}</h1>
-        <p className="text-sm text-slate-400">{t("forbiddenBody")}</p>
-        <div className="flex gap-2">
-          <button
-            type="button"
-            onClick={onBack}
-            className="rounded-lg border border-slate-700 px-3 py-2 text-sm text-slate-200"
-          >
-            {t("backHome")}
-          </button>
-          <button
-            type="button"
-            onClick={onLogout}
-            className="rounded-lg border border-slate-700 px-3 py-2 text-sm text-slate-200"
-          >
-            {t("logout")}
-          </button>
-        </div>
-      </main>
-    </div>
-  );
 }
 
 /**
@@ -176,7 +145,7 @@ export function App() {
   if (auth.kind === "loading") {
     return (
       <AuthShell>
-        <p className="text-sm text-slate-400">{t("loadingSession")}</p>
+        <p className="text-sm text-muted">{t("loadingSession")}</p>
       </AuthShell>
     );
   }
@@ -184,16 +153,20 @@ export function App() {
   if (auth.kind === "error") {
     return (
       <AuthShell>
-        <p className="text-sm text-rose-400">{t("sessionError")}</p>
-        <button
-          type="button"
-          onClick={() => {
-            setAttempt((current) => current + 1);
-          }}
-          className="mt-4 rounded-lg border border-slate-700 px-3 py-2 text-sm text-slate-200"
+        <Callout
+          tone="danger"
+          action={
+            <Button
+              onClick={() => {
+                setAttempt((current) => current + 1);
+              }}
+            >
+              {t("retry")}
+            </Button>
+          }
         >
-          {t("retry")}
-        </button>
+          {t("sessionError")}
+        </Callout>
       </AuthShell>
     );
   }
@@ -209,12 +182,23 @@ export function App() {
   if (pathname.startsWith("/admin")) {
     if (!auth.me.user.isAdmin) {
       return (
-        <ForbiddenScreen
-          onBack={() => {
-            navigate("/rooms");
-          }}
-          onLogout={requestLogout}
-        />
+        <AuthShell>
+          <h2 className={SECTION_TITLE}>{t("forbiddenTitle")}</h2>
+          <p className="mt-2 text-sm text-secondary">{t("forbiddenBody")}</p>
+          <div className="mt-6 flex flex-wrap gap-2">
+            <Button
+              variant="secondary"
+              onClick={() => {
+                navigate("/rooms");
+              }}
+            >
+              {t("backHome")}
+            </Button>
+            <Button variant="secondary" onClick={requestLogout}>
+              {t("logout")}
+            </Button>
+          </div>
+        </AuthShell>
       );
     }
     return (
@@ -232,7 +216,7 @@ export function App() {
       <Suspense
         fallback={
           <AuthShell>
-            <p className="text-sm text-slate-400">{t("healthLoading")}</p>
+            <p className="text-sm text-muted">{t("healthLoading")}</p>
           </AuthShell>
         }
       >

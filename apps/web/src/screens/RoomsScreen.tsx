@@ -5,11 +5,18 @@ import {
   type MeResponse,
   type RoomSummary,
 } from "@mono-talk/shared";
-import { ApiRequestError } from "../api/client";
+import { ApiRequestError, isAuthFailure } from "../api/client";
 import { createRoom, fetchRooms } from "../api/rooms";
 import { AppHeader } from "../components/AppHeader";
 import { errorMessageKey, useI18n, type MessageKey } from "../i18n";
 import { unlockAudio } from "../transmit/audioUnlock";
+import { Button } from "../components/ui/Button";
+import { Callout } from "../components/ui/Callout";
+import { Card } from "../components/ui/Card";
+import { EmptyState } from "../components/ui/EmptyState";
+import { FormField } from "../components/ui/FormField";
+import { SECTION_TITLE } from "../components/ui/heading";
+import { cn } from "../components/ui/cn";
 
 export interface RoomsScreenProps {
   readonly me: MeResponse;
@@ -28,17 +35,21 @@ function actionErrorKey(error: unknown): MessageKey {
 export function RoomsScreen({ me, onLogout, onNavigate }: RoomsScreenProps) {
   const { t } = useI18n();
   const [rooms, setRooms] = useState<RoomSummary[] | null>(null);
-  const [loadError, setLoadError] = useState(false);
+  /** `auth` means a retry cannot help: offer a fresh sign-in instead. */
+  const [loadError, setLoadError] = useState<"auth" | "other" | null>(null);
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const [errorKey, setErrorKey] = useState<MessageKey | null>(null);
 
   const reload = useCallback(async (): Promise<void> => {
-    setLoadError(false);
+    setLoadError(null);
     try {
       setRooms(await fetchRooms());
-    } catch {
-      setLoadError(true);
+    } catch (error) {
+      // A 401/403 from the room lookup means the session is gone; the list
+      // must send the rider back to sign-in instead of retrying the same
+      // rejected cookie forever.
+      setLoadError(isAuthFailure(error) ? "auth" : "other");
     }
   }, []);
 
@@ -87,92 +98,126 @@ export function RoomsScreen({ me, onLogout, onNavigate }: RoomsScreenProps) {
   );
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100">
+    <div className="min-h-screen bg-surface text-primary">
       <main className="mx-auto flex min-h-screen max-w-2xl flex-col gap-6 px-5 py-8">
-        <AppHeader me={me} onLogout={onLogout} onNavigate={onNavigate} />
+        <AppHeader
+          me={me}
+          onLogout={onLogout}
+          onNavigate={onNavigate}
+          title={t("roomsTitle")}
+        />
 
-        <section>
-          <h2 className="text-lg font-semibold">{t("roomsTitle")}</h2>
-        </section>
-
-        {loadError ? (
-          <div className="rounded-lg border border-rose-800 bg-rose-950/40 px-3 py-2 text-sm text-rose-300">
-            <p>{t("roomsLoadError")}</p>
-            <button
-              type="button"
-              onClick={() => {
-                void reload();
-              }}
-              className="mt-2 rounded-md border border-rose-700 px-2 py-1 text-xs"
-            >
-              {t("retry")}
-            </button>
-          </div>
+        {loadError !== null ? (
+          <Callout
+            tone="danger"
+            title={t("roomsLoadError")}
+            action={
+              loadError === "auth" ? (
+                <Button
+                  testId="rooms-relogin"
+                  variant="danger-quiet"
+                  size="xs"
+                  onClick={onLogout}
+                >
+                  {t("backToLogin")}
+                </Button>
+              ) : (
+                <Button
+                  variant="danger-quiet"
+                  size="xs"
+                  onClick={() => {
+                    void reload();
+                  }}
+                >
+                  {t("retry")}
+                </Button>
+              )
+            }
+          >
+            {loadError === "auth" ? <p>{t("loginExpired")}</p> : null}
+          </Callout>
         ) : null}
 
         <section className="flex flex-col gap-2">
           {rooms === null ? (
-            <p className="text-sm text-slate-500">{t("healthLoading")}</p>
+            <p className="text-sm text-muted">{t("healthLoading")}</p>
           ) : rooms.length === 0 ? (
-            <p className="text-sm text-slate-500">{t("roomsEmpty")}</p>
+            <EmptyState message={t("roomsEmpty")} />
           ) : (
             rooms.map((room) => (
-              <button
+              <Card
                 key={room.id}
-                type="button"
-                data-testid={`room-${room.id}`}
+                variant="interactive"
+                padding="none"
+                testId={`room-${room.id}`}
                 onClick={() => {
                   // Unlock the call audio inside the tap (design §8.5).
                   unlockAudio();
                   onNavigate(`/rooms/${room.id}`);
                 }}
-                className="flex items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-slate-900/60 px-4 py-3 text-left transition-colors hover:border-slate-700"
+                className={cn(
+                  "flex min-h-11 items-center gap-3 px-4 py-3",
+                  // Card's button form carries hover; the shared control
+                  // states add the focus ring and the press feedback.
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2 focus-visible:ring-offset-surface active:brightness-95",
+                )}
               >
-                <span className="min-w-0 truncate text-sm font-semibold">
+                <span className="min-w-0 flex-1 truncate text-sm font-semibold">
                   {room.name}
                 </span>
                 <span
                   data-testid={`room-${room.id}-active`}
-                  className="shrink-0 text-sm tabular-nums text-slate-400"
+                  className="shrink-0 text-sm tabular-nums text-muted"
                 >
-                  {room.activeCount ?? "-"}/{MAX_PARTICIPANTS}
+                  {room.activeCount === null
+                    ? t("roomsActiveUnknown")
+                    : `${room.activeCount}/${MAX_PARTICIPANTS}`}
                 </span>
-              </button>
+                <svg
+                  aria-hidden="true"
+                  viewBox="0 0 20 20"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  className="size-4 shrink-0 text-muted"
+                >
+                  <path
+                    d="m8 5 5 5-5 5"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+              </Card>
             ))
           )}
         </section>
 
-        <section className="rounded-2xl border border-slate-800 p-4">
-          <h2 className="mb-3 text-sm font-semibold uppercase tracking-wide text-slate-400">
-            {t("roomCreateTitle")}
-          </h2>
+        <Card variant="flat" padding="md">
+          <h2 className={cn(SECTION_TITLE, "mb-3")}>{t("roomCreateTitle")}</h2>
           {errorKey !== null ? (
-            <p className="mb-3 rounded-lg border border-rose-800 bg-rose-950/40 px-3 py-2 text-sm text-rose-300">
+            <Callout tone="danger" className="mb-3">
               {t(errorKey)}
-            </p>
+            </Callout>
           ) : null}
           <form onSubmit={create} className="flex flex-wrap items-end gap-2">
-            <input
+            <FormField
               type="text"
+              label={t("roomCreateLabel")}
+              hideLabel
               required
               maxLength={ROOM_NAME_MAX_LENGTH}
               value={name}
               onChange={(event) => {
                 setName(event.target.value);
               }}
-              aria-label={t("roomCreateLabel")}
               placeholder={t("roomCreatePlaceholder")}
-              className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-600"
+              className="min-w-0 flex-1"
             />
-            <button
-              type="submit"
-              disabled={busy}
-              className="rounded-lg bg-emerald-500 px-3 py-2 text-sm font-semibold text-slate-950 disabled:opacity-50"
-            >
+            <Button type="submit" busy={busy}>
               {t("roomCreateButton")}
-            </button>
+            </Button>
           </form>
-        </section>
+        </Card>
       </main>
     </div>
   );

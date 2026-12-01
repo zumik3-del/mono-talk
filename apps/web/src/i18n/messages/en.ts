@@ -78,6 +78,7 @@ export const enMessages = {
 
   roomsTitle: "Rooms",
   roomsEmpty: "No open rooms yet. Create the first one.",
+  roomsActiveUnknown: "no data",
   roomsLoadError: "Could not load the rooms.",
   roomCreateTitle: "Create a room",
   roomCreateLabel: "Room name",

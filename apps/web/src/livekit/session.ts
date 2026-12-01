@@ -8,11 +8,16 @@ import {
   Track,
   TrackEvent,
   type Participant as LiveKitParticipant,
+  type RemoteTrack,
   type RoomConnectOptions,
   type TrackPublishOptions,
 } from "livekit-client";
 import type { ErrorCode, JoinResponse, MeResponse } from "@mono-talk/shared";
-import { ApiRequestError } from "../api/client";
+import {
+  ApiRequestError,
+  authFailureCode,
+  isAuthFailure,
+} from "../api/client";
 import { joinRoom, leaveRoom } from "../api/rooms";
 import {
   readJoinMuted,
@@ -148,6 +153,15 @@ export class CallSession {
 
   private leaving = false;
   private joining = false;
+  /**
+   * Bumped by `leave()`, `dispose()` and an auth failure. Every in-flight
+   * continuation captures it before its first await and bails out once it no
+   * longer matches, so a late `join()`/reconnect can never publish a track,
+   * reset the controller's stopped flag or flip the phase back to connected.
+   */
+  private generation = 0;
+  /** A 401/403 stopped the call; it must not reconnect until an explicit retry. */
+  private authFailed = false;
   /** The join-muted preference is applied once per call (see `applyJoinMute`). */
   private joinMuteApplied = false;
   private reconnecting = false;
@@ -207,6 +221,53 @@ export class CallSession {
   };
 
   /**
+   * Mounts every subscribed remote audio track into `container` and follows
+   * later subscriptions. Returns a detach that drops the listeners and the
+   * elements it created.
+   *
+   * Kept on the session so screens never reach for the LiveKit room directly
+   * (architecture review M6).
+   */
+  attachRemoteAudio(container: HTMLElement): () => void {
+    const attach = (track: RemoteTrack): void => {
+      if (track.kind !== Track.Kind.Audio) {
+        return;
+      }
+      const element = track.attach();
+      element.autoplay = true;
+      element.setAttribute("playsinline", "true");
+      container.appendChild(element);
+    };
+    const detach = (track: RemoteTrack): void => {
+      for (const element of track.detach()) {
+        element.remove();
+      }
+    };
+
+    for (const participant of this.room.remoteParticipants.values()) {
+      for (const publication of participant.trackPublications.values()) {
+        if (publication.track !== undefined) {
+          attach(publication.track as RemoteTrack);
+        }
+      }
+    }
+
+    this.room.on(RoomEvent.TrackSubscribed, attach);
+    this.room.on(RoomEvent.TrackUnsubscribed, detach);
+
+    return () => {
+      this.room.off(RoomEvent.TrackSubscribed, attach);
+      this.room.off(RoomEvent.TrackUnsubscribed, detach);
+      container.replaceChildren();
+    };
+  }
+
+  /** Resumes room playback after the browser blocked autoplay. */
+  startAudio(): Promise<void> {
+    return this.room.startAudio();
+  }
+
+  /**
    * Joins the room. The first call must come from the Join click: `startAudio`
    * runs synchronously before the first `await` so Android Chrome unlocks
    * playback (design §8.5).
@@ -217,20 +278,36 @@ export class CallSession {
     }
     this.joining = true;
     this.leaving = false;
+    this.authFailed = false;
     this.errorCode = null;
+    const generation = this.generation;
     this.setPhase("connecting");
     void this.room.startAudio();
     this.controller.prepare();
 
     try {
       const response = await this.deps.joinRoom(this.roomId);
+      if (!this.isCurrent(generation)) {
+        return;
+      }
       this.applyJoinResponse(response);
       await this.room.connect(response.url, response.token, CONNECT_OPTIONS);
-      await this.publishMutedMic();
+      if (!this.isCurrent(generation)) {
+        await this.releaseCancelledJoin();
+        return;
+      }
+      await this.publishMutedMic(generation);
+      if (!this.isCurrent(generation)) {
+        await this.releaseCancelledJoin();
+        return;
+      }
       this.controller.notifyTrackAcquired();
       this.applyJoinMute();
       this.setPhase("connected");
     } catch (error) {
+      if (!this.isCurrent(generation)) {
+        return;
+      }
       this.handleJoinError(error);
     } finally {
       this.joining = false;
@@ -239,14 +316,23 @@ export class CallSession {
 
   /** Retries after a permission/device error or an exhausted reconnect. */
   async retry(): Promise<void> {
+    // An explicit Retry is the only thing that clears an auth stop.
+    this.authFailed = false;
     if (this.room.state === ConnectionState.Connected) {
+      const generation = this.generation;
       try {
-        await this.publishMutedMic();
+        await this.publishMutedMic(generation);
+        if (!this.isCurrent(generation)) {
+          return;
+        }
         this.controller.notifyTrackAcquired();
         this.applyJoinMute();
         this.errorCode = null;
         this.setPhase("connected");
       } catch (error) {
+        if (!this.isCurrent(generation)) {
+          return;
+        }
         this.handleJoinError(error);
       }
       return;
@@ -261,6 +347,7 @@ export class CallSession {
 
   /** Leaves the call and records the roster update (best effort). */
   async leave(): Promise<void> {
+    this.generation += 1;
     this.leaving = true;
     this.reconnectAttempt = 0;
     this.clearRefreshTimer();
@@ -281,6 +368,7 @@ export class CallSession {
 
   /** Releases resources without calling the leave endpoint (unmount). */
   async dispose(): Promise<void> {
+    this.generation += 1;
     this.leaving = true;
     this.clearRefreshTimer();
     await this.teardownMic();
@@ -295,11 +383,17 @@ export class CallSession {
   private bindRoomEvents(): void {
     this.room
       .on(RoomEvent.Connected, () => {
+        if (this.leaving || this.authFailed) {
+          return;
+        }
         void this.room.startAudio();
         // `join()` and the reconnect loop publish the mic first and then set
         // the phase, so the in-call UI never appears without a live track.
       })
       .on(RoomEvent.Reconnecting, () => {
+        if (this.leaving || this.authFailed) {
+          return;
+        }
         this.controller.notifyDisconnected();
         this.setPhase("reconnecting");
       })
@@ -311,6 +405,9 @@ export class CallSession {
         console.debug("signalling connection lost, media unaffected");
       })
       .on(RoomEvent.Reconnected, () => {
+        if (this.leaving || this.authFailed) {
+          return;
+        }
         this.reconnectAttempt = 0;
         this.controller.notifyReconnected();
         this.setPhase("connected");
@@ -342,15 +439,22 @@ export class CallSession {
   }
 
   private async handleDisconnected(reason?: DisconnectReason): Promise<void> {
-    if (this.leaving) {
+    if (this.leaving || this.authFailed) {
       return;
     }
+    const generation = this.generation;
     this.controller.notifyDisconnected();
     this.clearRefreshTimer();
 
     if (reason === DisconnectReason.DUPLICATE_IDENTITY) {
       await this.teardownMic();
+      if (!this.isCurrent(generation)) {
+        return;
+      }
       await this.controller.stop();
+      if (!this.isCurrent(generation)) {
+        return;
+      }
       this.setPhase("duplicate");
       return;
     }
@@ -359,7 +463,13 @@ export class CallSession {
       reason === DisconnectReason.ROOM_DELETED
     ) {
       await this.teardownMic();
+      if (!this.isCurrent(generation)) {
+        return;
+      }
       await this.controller.stop();
+      if (!this.isCurrent(generation)) {
+        return;
+      }
       this.setPhase("removed");
       return;
     }
@@ -367,22 +477,40 @@ export class CallSession {
   }
 
   private async reconnectLoop(): Promise<void> {
-    if (this.reconnecting || this.leaving) {
+    if (this.reconnecting || this.leaving || this.authFailed) {
       return;
     }
     this.reconnecting = true;
+    const generation = this.generation;
     try {
       for (let attempt = 0; attempt < RECONNECT_MAX_ATTEMPTS; attempt += 1) {
+        if (!this.isCurrent(generation)) {
+          return;
+        }
         this.reconnectAttempt = attempt + 1;
         this.setPhase("reconnecting");
         await delay(reconnectDelay(attempt, this.deps.random));
-        if (this.leaving) {
+        if (!this.isCurrent(generation)) {
           return;
         }
         try {
           try {
-            this.applyJoinResponse(await this.deps.joinRoom(this.roomId));
+            const response = await this.deps.joinRoom(this.roomId);
+            if (!this.isCurrent(generation)) {
+              return;
+            }
+            this.applyJoinResponse(response);
           } catch (error) {
+            if (!this.isCurrent(generation)) {
+              return;
+            }
+            // A revoked session is not a network blip: stop immediately and
+            // show the error with Retry/Back instead of reconnecting for
+            // minutes.
+            if (isAuthFailure(error)) {
+              await this.handleAuthFailure(error);
+              return;
+            }
             if (
               error instanceof ApiRequestError &&
               (error.code === "ROOM_FULL" || error.code === "ROOM_CLOSED")
@@ -400,11 +528,22 @@ export class CallSession {
               continue;
             }
           }
+          if (!this.isCurrent(generation)) {
+            return;
+          }
           if (this.token === null || this.url === null) {
             continue;
           }
           await this.room.connect(this.url, this.token, CONNECT_OPTIONS);
-          await this.publishMutedMic();
+          if (!this.isCurrent(generation)) {
+            await this.releaseCancelledJoin();
+            return;
+          }
+          await this.publishMutedMic(generation);
+          if (!this.isCurrent(generation)) {
+            await this.releaseCancelledJoin();
+            return;
+          }
           this.reconnectAttempt = 0;
           this.errorCode = null;
           // Restores the pre-reconnect latch; never opens the mic on its own.
@@ -412,13 +551,73 @@ export class CallSession {
           this.setPhase("connected");
           return;
         } catch (error) {
+          if (!this.isCurrent(generation)) {
+            return;
+          }
           console.error("reconnect attempt failed", error);
         }
+      }
+      if (!this.isCurrent(generation)) {
+        return;
       }
       this.setPhase("reconnectFailed");
     } finally {
       this.reconnecting = false;
     }
+  }
+
+  /** True while the generation captured before an await is still current. */
+  private isCurrent(generation: number): boolean {
+    return this.generation === generation;
+  }
+
+  /**
+   * Cleans up after a join/reconnect continuation that lost the race with
+   * leave/dispose: release any capture it managed to create and make sure the
+   * socket cannot stay (or come back) up.
+   */
+  private async releaseCancelledJoin(): Promise<void> {
+    await this.teardownMic();
+    await this.controller.stop();
+    try {
+      await this.room.disconnect();
+    } catch {
+      // The socket may already be gone, or the room already disposed.
+    }
+  }
+
+  /**
+   * A 401/403 from the API means the session cookie is gone or revoked.
+   *
+   * Stop reconnecting, release the microphone (a revoked rider must not keep
+   * transmitting) and land in the existing error phase, whose card offers the
+   * Retry and Back actions. The generation bump cancels every in-flight
+   * join/reconnect continuation.
+   */
+  private async handleAuthFailure(error: ApiRequestError): Promise<void> {
+    this.authFailed = true;
+    this.errorCode = authFailureCode(error);
+    this.reconnectAttempt = 0;
+    this.clearRefreshTimer();
+    this.generation += 1;
+    const generation = this.generation;
+    await this.teardownMic();
+    if (!this.isCurrent(generation)) {
+      return;
+    }
+    await this.controller.stop();
+    if (!this.isCurrent(generation)) {
+      return;
+    }
+    try {
+      await this.room.disconnect();
+    } catch {
+      // The socket may already be gone.
+    }
+    if (!this.isCurrent(generation)) {
+      return;
+    }
+    this.setPhase("error");
   }
 
   /**
@@ -444,8 +643,11 @@ export class CallSession {
     }
   }
 
-  private async publishMutedMic(): Promise<void> {
+  private async publishMutedMic(generation: number): Promise<void> {
     await this.teardownMic();
+    if (!this.isCurrent(generation)) {
+      return;
+    }
     let stream: MediaStream;
     try {
       stream = await navigator.mediaDevices.getUserMedia({
@@ -459,6 +661,14 @@ export class CallSession {
       }
       throw error;
     }
+    if (!this.isCurrent(generation)) {
+      // Leave/dispose/unmount won the race while the permission prompt was up:
+      // release the capture instead of publishing an ownerless track.
+      for (const mediaTrack of stream.getTracks()) {
+        mediaTrack.stop();
+      }
+      return;
+    }
 
     const rawTrack = stream.getAudioTracks()[0];
     if (rawTrack === undefined) {
@@ -467,16 +677,26 @@ export class CallSession {
     }
     this.rawStream = stream;
 
+    // `micTrack` is only set once the publication exists, so a teardown that
+    // races the publish owns exactly one thing: the raw capture and the
+    // controller nodes. The stale branch below removes the publication it could
+    // not see.
+    let track: LocalAudioTrack | null = null;
     try {
       // The VAD analyses the raw capture; the published track comes from a
       // separate Web Audio branch, so muting the publication (which disables
-      // its track) does not starve the detector.
+      // its track) does not starve the detector. `start()` clears the
+      // controller's stopped flag, so it must not run after a leave.
       const publishMediaTrack = await this.controller.start(rawTrack);
+      if (!this.isCurrent(generation)) {
+        await this.teardownMic();
+        return;
+      }
       if (publishMediaTrack === null) {
         throw new Error("could not build the publish track");
       }
 
-      const track = new LocalAudioTrack(
+      track = new LocalAudioTrack(
         publishMediaTrack,
         CAPTURE_CONSTRAINTS,
         true,
@@ -484,14 +704,35 @@ export class CallSession {
       // Published muted: permission is requested once, in the join gesture and
       // the gate is armed with zero capture latency (design §8.4).
       await track.mute();
-      this.micTrack = track;
+      if (!this.isCurrent(generation)) {
+        track.stop();
+        await this.teardownMic();
+        return;
+      }
       track.on(TrackEvent.Muted, this.onTrackMuted);
       track.on(TrackEvent.Unmuted, this.onTrackUnmuted);
       rawTrack.addEventListener("ended", this.onTrackEnded);
 
       await this.room.localParticipant.publishTrack(track, PUBLISH_OPTIONS);
+      if (!this.isCurrent(generation)) {
+        // leave/dispose ran while the publish was in flight, before the
+        // publication existed, so its teardown could not unpublish it. Do it
+        // here, once: a stale publish never leaves a TrackPublication behind.
+        track.off(TrackEvent.Muted, this.onTrackMuted);
+        track.off(TrackEvent.Unmuted, this.onTrackUnmuted);
+        rawTrack.removeEventListener("ended", this.onTrackEnded);
+        await this.unpublishMic(track);
+        return;
+      }
+      this.micTrack = track;
       this.controller.attachTrack(track);
     } catch (error) {
+      if (track !== null) {
+        track.off(TrackEvent.Muted, this.onTrackMuted);
+        track.off(TrackEvent.Unmuted, this.onTrackUnmuted);
+        rawTrack.removeEventListener("ended", this.onTrackEnded);
+        await this.unpublishMic(track);
+      }
       await this.teardownMic();
       throw error;
     }
@@ -579,14 +820,27 @@ export class CallSession {
   }
 
   private async refreshToken(): Promise<void> {
-    if (this.leaving) {
+    if (this.leaving || this.authFailed) {
       return;
     }
+    const generation = this.generation;
     try {
-      this.applyJoinResponse(await this.deps.joinRoom(this.roomId));
-    } catch {
-      // A stale refresh is retried on the next reconnect; the live call is
-      // unaffected because the token is validated at connect.
+      const response = await this.deps.joinRoom(this.roomId);
+      if (!this.isCurrent(generation)) {
+        return;
+      }
+      this.applyJoinResponse(response);
+    } catch (error) {
+      if (!this.isCurrent(generation)) {
+        return;
+      }
+      // An auth failure is never a transient refresh hiccup: surface it and
+      // stop the call. Other failures keep the previous semantics - a stale
+      // refresh is retried on the next reconnect and the live call continues,
+      // because the token is validated at connect.
+      if (isAuthFailure(error)) {
+        await this.handleAuthFailure(error);
+      }
     }
   }
 
@@ -608,8 +862,14 @@ export class CallSession {
   private handleJoinError(error: unknown): void {
     this.clearRefreshTimer();
     if (error instanceof ApiRequestError) {
-      this.errorCode = error.code;
-      this.setPhase(error.code === "ROOM_FULL" ? "prejoin" : "error");
+      const auth = isAuthFailure(error);
+      const code = error.code;
+      if (auth) {
+        // A revoked session must not be resurrected by a socket event.
+        this.authFailed = true;
+      }
+      this.errorCode = auth ? authFailureCode(error) : code;
+      this.setPhase(code === "ROOM_FULL" ? "prejoin" : "error");
       return;
     }
     if (isPermissionError(error)) {

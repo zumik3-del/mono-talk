@@ -1,5 +1,7 @@
 import { useI18n } from "../i18n";
 import { AuthShell } from "../components/AuthShell";
+import { Button } from "../components/ui/Button";
+import { SECTION_TITLE } from "../components/ui/heading";
 
 /** Shown when the session is valid but the email left the allowlist. */
 export function NoAccessScreen() {
@@ -7,15 +9,12 @@ export function NoAccessScreen() {
 
   return (
     <AuthShell>
-      <h2 className="text-lg font-semibold">{t("noAccessTitle")}</h2>
-      <p className="mt-2 text-sm text-slate-300">{t("noAccessBody")}</p>
-      <p className="mt-3 text-xs text-slate-500">{t("noAccessHint")}</p>
-      <a
-        href="/login"
-        className="mt-6 block rounded-xl border border-slate-700 px-4 py-3 text-center text-sm font-semibold text-slate-200"
-      >
+      <h2 className={SECTION_TITLE}>{t("noAccessTitle")}</h2>
+      <p className="mt-2 text-sm text-secondary">{t("noAccessBody")}</p>
+      <p className="mt-3 text-xs text-muted">{t("noAccessHint")}</p>
+      <Button href="/login" variant="secondary" className="mt-6 w-full">
         {t("backToLogin")}
-      </a>
+      </Button>
     </AuthShell>
   );
 }

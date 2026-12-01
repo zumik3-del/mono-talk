@@ -73,11 +73,45 @@ test.beforeEach(async ({ page }) => {
   await installApiRoutes(page, () => joinMode);
 });
 
+/** Card text: the room name followed by the right-aligned active/max count. */
+const ROOM_CARD_TEXT = new RegExp(`^${E2E_ROOM_NAME}\\s*0/15$`);
+
+/**
+ * The adopted room list (#2851): one page title (H1 "Rooms" in the header) and
+ * the create-room card's H2. The older header rendered H1 "Mono Talk" with an
+ * H2 "Rooms", so a level-2 "Rooms" wait now hangs on the very first screen.
+ */
 async function openRooms(page: Page): Promise<void> {
   await page.goto("/");
   await expect(
-    page.getByRole("heading", { name: "Rooms", level: 2 }),
+    page.getByRole("heading", { name: "Rooms", level: 1 }),
   ).toBeVisible();
+  // Exactly one page title; the create-room block is the section title below.
+  await expect(page.getByRole("heading", { level: 1 })).toHaveCount(1);
+  await expect(
+    page.getByRole("heading", { name: "Create a room", level: 2 }),
+  ).toBeVisible();
+
+  // The create-room input is a hidden-label FormField: the sr-only label gives
+  // it the accessible name, and there is no aria-label or visible caption.
+  const nameField = page.getByLabel("Room name");
+  await expect(nameField).toBeVisible();
+  await expect(nameField).toHaveAttribute("placeholder", "Sunday ride");
+  const label = page.locator("label", { hasText: "Room name" });
+  await expect(label).toHaveCount(1);
+  await expect(label).toHaveClass(/\bsr-only\b/);
+
+  // The room card is the only join affordance: name + active/max, plus a
+  // decorative chevron that must not add text or an accessible name.
+  const card = page.getByTestId(`room-${E2E_ROOM_ID}`);
+  await expect(card).toBeVisible();
+  await expect(card).toHaveText(ROOM_CARD_TEXT);
+  await expect(page.getByTestId(`room-${E2E_ROOM_ID}-active`)).toHaveText(
+    "0/15",
+  );
+  const chevron = card.locator("svg");
+  await expect(chevron).toHaveCount(1);
+  await expect(chevron).toHaveAttribute("aria-hidden", "true");
 }
 
 async function joinRoom(page: Page): Promise<void> {
@@ -85,11 +119,17 @@ async function joinRoom(page: Page): Promise<void> {
   // The card tap is the join gesture (#2825): there is no prejoin step and no
   // join button any more.
   await page.getByTestId(`room-${E2E_ROOM_ID}`).click();
-  await expect(page.getByTestId("join-button")).toHaveCount(0);
   // The header name comes from the join response, so this waits for the join.
   await expect(
     page.getByRole("heading", { name: E2E_ROOM_NAME, level: 2 }),
   ).toBeVisible({ timeout: 20_000 });
+  // The transient joining card is gone: the tap landed on the in-call surface,
+  // whose header is the compact AppHeader (app-name H1) above that H2.
+  await expect(page.getByTestId("call-joining")).toHaveCount(0);
+  await expect(
+    page.getByRole("heading", { name: "Mono Talk", level: 1 }),
+  ).toBeVisible();
+  await expect(page.getByTestId("leave-button")).toBeVisible();
   // `Listening`/`Talking` is only reached once the muted track is published.
   await expect(page.getByTestId("transmit-indicator")).toBeVisible({
     timeout: 20_000,
@@ -189,28 +229,44 @@ test("tapping the room card joins directly, with the room name from the join res
   page,
 }) => {
   await openRooms(page);
-  // The list card carries the right-aligned active/max occupancy.
-  await expect(page.getByTestId(`room-${E2E_ROOM_ID}`)).toContainText("0/15");
+  // The list card carries the room name and the right-aligned active/max
+  // occupancy (openRooms asserts the full card text and its chevron).
+  await expect(page.getByTestId(`room-${E2E_ROOM_ID}`)).toContainText(
+    E2E_ROOM_NAME,
+  );
 
   await page.getByTestId(`room-${E2E_ROOM_ID}`).click();
 
   // No intermediate prejoin screen: the in-call UI is the first thing shown.
-  await expect(page.getByTestId("join-button")).toHaveCount(0);
   await expect(
     page.getByRole("heading", { name: E2E_ROOM_NAME, level: 2 }),
   ).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByTestId("call-joining")).toHaveCount(0);
   await expect(page.getByTestId("transmit-indicator")).toBeVisible();
   await expect(page.getByTestId("leave-button")).toBeVisible();
+
+  // Leaving ends the call and returns to the room list, not to a dead screen.
+  await page.getByTestId("leave-button").click();
+  await expect(
+    page.getByRole("heading", { name: "Rooms", level: 1 }),
+  ).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByTestId(`room-${E2E_ROOM_ID}`)).toBeVisible();
 });
 
 test("a full room shows the localised capacity error", async ({ page }) => {
   joinMode = "full";
   await openRooms(page);
   await page.getByTestId(`room-${E2E_ROOM_ID}`).click();
-  await expect(page.getByTestId("join-button")).toHaveCount(0);
-  await expect(page.getByText("The room is full.")).toBeVisible({
-    timeout: 10_000,
-  });
+  // The failed join renders the error result, not the in-call surface.
+  await expect(
+    page.getByRole("heading", { name: "The room is full.", level: 3 }),
+  ).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByTestId("transmit-indicator")).toHaveCount(0);
+  await expect(page.getByTestId("leave-button")).toHaveCount(0);
+  // The failure still offers the way back to the list.
+  await expect(
+    page.getByRole("button", { name: "Back to rooms" }),
+  ).toBeVisible();
 });
 
 test("the join URL is the websocket origin and the SDK appends /rtc once", async ({

@@ -1,7 +1,7 @@
 import type {
   CreateRoomRequest,
   JoinResponse,
-  Participant,
+  RoomDetail,
   RoomSummary,
 } from "@mono-talk/shared";
 import { apiFetch } from "./client";
@@ -18,11 +18,6 @@ export function createRoom(name: string): Promise<RoomSummary> {
     method: "POST",
     body: JSON.stringify(body),
   });
-}
-
-export interface RoomDetail {
-  readonly room: RoomSummary;
-  readonly participants: readonly Participant[];
 }
 
 /** Pre-join roster and room summary. */

@@ -31,15 +31,22 @@ export class OccupancyCache {
   /**
    * Applies a webhook delta when a fresh entry exists; otherwise leaves the
    * entry absent so the next read re-lists participants.
+   *
+   * Rule: an adjustment never extends the TTL. `refreshedAt` keeps the time of
+   * the LiveKit snapshot that produced the count, because only a fresh
+   * `listParticipants` read may reset the staleness clock. A webhook delta
+   * changes the count, not the age of the snapshot, so an entry `peek` already
+   * treats as expired stays expired (and is not resurrected) until the next
+   * `set`. The `now` argument is intentionally ignored.
    */
-  adjust(roomId: string, delta: number, now: number): void {
+  adjust(roomId: string, delta: number, _now: number): void {
     const entry = this.entries.get(roomId);
     if (entry === undefined) {
       return;
     }
     this.entries.set(roomId, {
       count: Math.max(0, entry.count + delta),
-      refreshedAt: now,
+      refreshedAt: entry.refreshedAt,
     });
   }
 

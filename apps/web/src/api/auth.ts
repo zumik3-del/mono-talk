@@ -1,5 +1,7 @@
 import type {
   AdminAllowlistEntry,
+  AdminUserEntry,
+  AuthMethodsResponse,
   MeResponse,
 } from "@mono-talk/shared";
 import { apiFetch } from "./client";
@@ -20,15 +22,9 @@ export function googleLoginUrl(next: string): string {
   return `${base}/auth/google/start?next=${encodeURIComponent(next)}`;
 }
 
-/** Login methods this deployment can complete; from `GET /api/auth/methods`. */
-export interface LoginMethods {
-  readonly google: boolean;
-  readonly local: boolean;
-}
-
 /** Which sign-in forms the login page should render. */
-export function fetchLoginMethods(): Promise<LoginMethods> {
-  return apiFetch<LoginMethods>("/auth/methods");
+export function fetchLoginMethods(): Promise<AuthMethodsResponse> {
+  return apiFetch<AuthMethodsResponse>("/auth/methods");
 }
 
 /**
@@ -40,18 +36,6 @@ export function devLogin(email: string, password: string): Promise<void> {
     method: "POST",
     body: JSON.stringify({ email, password }),
   });
-}
-
-/** Entry of `GET /api/admin/users`; mirrors the API's AdminUserEntry. */
-export interface AdminUserEntry {
-  readonly id: string;
-  readonly email: string;
-  readonly name: string;
-  readonly pictureUrl: string | null;
-  readonly isAdmin: boolean;
-  readonly createdAt: string;
-  readonly lastLoginAt: string | null;
-  readonly sessionCount: number;
 }
 
 export function fetchAllowlist(): Promise<AdminAllowlistEntry[]> {

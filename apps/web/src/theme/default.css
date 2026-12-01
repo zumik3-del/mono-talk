@@ -1,0 +1,187 @@
+/*
+ * Theme tokens — the single place app colour is defined.
+ *
+ * `:root[data-theme="default"]` carries the values and the `@theme inline`
+ * block below maps them to Tailwind colour utilities (`bg-surface`,
+ * `text-faint`, `border-line`, `text-danger`, ...). A second theme is one more
+ * `[data-theme="..."]` token set with the same variable names; the utilities
+ * and therefore the markup never change. Utilities are written literally in
+ * markup — never assembled from strings — so Tailwind's scanner keeps them.
+ * `:root` alone also carries these values as the pre-hydration fallback; the
+ * attribute set by `theme.ts` at start-up is what selects a theme explicitly.
+ *
+ * Values are the current Tailwind slate / emerald / rose / amber / sky palette,
+ * unchanged except for the two contrast fixes called out in the text block.
+ * The page surface is duplicated as `PAGE_SURFACE` in `palette.ts` because the
+ * web app manifest and the `theme-color` meta tag cannot read CSS.
+ */
+:root,
+:root[data-theme="default"] {
+  /* Surfaces */
+  --surface-page: #020617; /* slate-950 */
+  --surface-panel: #0f172a; /* slate-900 */
+  --surface-raised: #1e293b; /* slate-800 */
+  --surface-sunken: rgb(51 65 85 / 0.3); /* slate-700/30 */
+  --surface-soft: rgb(15 23 42 / 0.6); /* slate-900/60 */
+  --surface-overlay: rgb(2 6 23 / 0.8); /* slate-950/80 */
+
+  /* Borders: default control/card edge, strong emphasis, faint divider */
+  --line: #334155; /* slate-700 */
+  --line-strong: #475569; /* slate-600 */
+  --line-faint: #1e293b; /* slate-800 */
+
+  /* Text levels */
+  --text-primary: #f1f5f9; /* slate-100 */
+  --text-secondary: #cbd5e1; /* slate-300: slate-200 collapses onto this */
+  --text-muted: #94a3b8; /* slate-400 */
+  /* Deliberate contrast fix: slate-500 (#64748b) is 4.24:1 on the page
+   * surface and misses WCAG AA for body text; this value is 5.37:1 on the
+   * page and 4.75:1 on a panel, so faint hints inside cards clear AA too. */
+  --text-faint: #74859e;
+  --text-on-accent: #020617; /* slate-950 */
+  /* Deliberate contrast fix: placeholders move from slate-600 (2.66:1 on the
+   * page, 2.36:1 on a panel input) to slate-500 (4.24:1 / 3.75:1), clearing
+   * the 3:1 minimum for placeholder text. */
+  --text-placeholder: #64748b; /* slate-500 */
+
+  /* Tones: fg = text, line = border, wash = translucent fill */
+  --accent: #10b981; /* emerald-500 */
+  --accent-fg: #34d399; /* emerald-400 */
+  --accent-line: #047857; /* emerald-700 */
+  --accent-wash: rgb(16 185 129 / 0.15); /* emerald-500/15 */
+
+  --danger: #f43f5e; /* rose-500 */
+  --danger-fg: #fda4af; /* rose-300 */
+  --danger-line: #9f1239; /* rose-800 */
+  --danger-wash: rgb(76 5 25 / 0.4); /* rose-950/40 */
+
+  --warning: #f59e0b; /* amber-500 */
+  --warning-fg: #fcd34d; /* amber-300 */
+  --warning-line: #92400e; /* amber-800 */
+  --warning-wash: rgb(69 26 3 / 0.4); /* amber-950/40 */
+
+  --info: #0ea5e9; /* sky-500 */
+  --info-fg: #7dd3fc; /* sky-300 */
+  --info-line: #075985; /* sky-800 */
+  --info-wash: rgb(8 47 73 / 0.4); /* sky-950/40 */
+
+  --neutral: #334155; /* slate-700 */
+  --neutral-fg: #cbd5e1; /* slate-300 */
+  --neutral-line: #475569; /* slate-600 */
+  --neutral-wash: rgb(51 65 85 / 0.3); /* slate-700/30 */
+
+  /* Focus ring */
+  --focus-ring: #34d399; /* emerald-400 */
+
+  /* Mic states in the riders list: muted / silent / speaking */
+  --mic-muted: #fb7185; /* rose-400 */
+  --mic-silent: #64748b; /* slate-500 */
+  --mic-speaking: #34d399; /* emerald-400 */
+
+  /* Call-status tones (connecting, talking, auto-muted, suspended,
+   * reconnecting, errors): the five states the indicator cycles through. */
+  --status-idle: var(--neutral);
+  --status-idle-fg: var(--neutral-fg);
+  --status-idle-line: var(--neutral-line);
+  --status-idle-wash: var(--neutral-wash);
+
+  --status-ok: var(--accent);
+  --status-ok-fg: var(--accent-fg);
+  --status-ok-line: var(--accent-line);
+  --status-ok-wash: var(--accent-wash);
+
+  --status-warning: var(--warning);
+  --status-warning-fg: var(--warning-fg);
+  --status-warning-line: var(--warning-line);
+  --status-warning-wash: var(--warning-wash);
+
+  --status-error: var(--danger);
+  --status-error-fg: var(--danger-fg);
+  --status-error-line: var(--danger-line);
+  --status-error-wash: var(--danger-wash);
+
+  --status-info: var(--info);
+  --status-info-fg: var(--info-fg);
+  --status-info-line: var(--info-line);
+  --status-info-wash: var(--info-wash);
+}
+
+/*
+ * Tailwind mapping: `inline` emits the referenced custom property instead of
+ * copying a value, so the utilities follow the active `[data-theme]` set.
+ */
+@theme inline {
+  --color-surface: var(--surface-page);
+  --color-surface-panel: var(--surface-panel);
+  --color-surface-raised: var(--surface-raised);
+  --color-surface-sunken: var(--surface-sunken);
+  --color-surface-soft: var(--surface-soft);
+  --color-surface-overlay: var(--surface-overlay);
+
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-line-faint: var(--line-faint);
+
+  --color-primary: var(--text-primary);
+  --color-secondary: var(--text-secondary);
+  --color-muted: var(--text-muted);
+  --color-faint: var(--text-faint);
+  --color-on-accent: var(--text-on-accent);
+  --color-placeholder: var(--text-placeholder);
+
+  --color-accent: var(--accent);
+  --color-accent-fg: var(--accent-fg);
+  --color-accent-line: var(--accent-line);
+  --color-accent-wash: var(--accent-wash);
+
+  --color-danger: var(--danger);
+  --color-danger-fg: var(--danger-fg);
+  --color-danger-line: var(--danger-line);
+  --color-danger-wash: var(--danger-wash);
+
+  --color-warning: var(--warning);
+  --color-warning-fg: var(--warning-fg);
+  --color-warning-line: var(--warning-line);
+  --color-warning-wash: var(--warning-wash);
+
+  --color-info: var(--info);
+  --color-info-fg: var(--info-fg);
+  --color-info-line: var(--info-line);
+  --color-info-wash: var(--info-wash);
+
+  --color-neutral: var(--neutral);
+  --color-neutral-fg: var(--neutral-fg);
+  --color-neutral-line: var(--neutral-line);
+  --color-neutral-wash: var(--neutral-wash);
+
+  --color-focus: var(--focus-ring);
+
+  --color-mic-muted: var(--mic-muted);
+  --color-mic-silent: var(--mic-silent);
+  --color-mic-speaking: var(--mic-speaking);
+
+  --color-status-idle: var(--status-idle);
+  --color-status-idle-fg: var(--status-idle-fg);
+  --color-status-idle-line: var(--status-idle-line);
+  --color-status-idle-wash: var(--status-idle-wash);
+
+  --color-status-ok: var(--status-ok);
+  --color-status-ok-fg: var(--status-ok-fg);
+  --color-status-ok-line: var(--status-ok-line);
+  --color-status-ok-wash: var(--status-ok-wash);
+
+  --color-status-warning: var(--status-warning);
+  --color-status-warning-fg: var(--status-warning-fg);
+  --color-status-warning-line: var(--status-warning-line);
+  --color-status-warning-wash: var(--status-warning-wash);
+
+  --color-status-error: var(--status-error);
+  --color-status-error-fg: var(--status-error-fg);
+  --color-status-error-line: var(--status-error-line);
+  --color-status-error-wash: var(--status-error-wash);
+
+  --color-status-info: var(--status-info);
+  --color-status-info-fg: var(--status-info-fg);
+  --color-status-info-line: var(--status-info-line);
+  --color-status-info-wash: var(--status-info-wash);
+}

@@ -44,6 +44,21 @@ export const MeResponseSchema = Type.Object(
 
 export type MeResponse = Static<typeof MeResponseSchema>;
 
+/** Body of `GET /auth/methods`; the login page renders a form per method. */
+export const AuthMethodsResponseSchema = Type.Object(
+  {
+    /** Google OAuth is configured. */
+    google: Type.Boolean(),
+    /** The test-only local email/password login is configured. */
+    local: Type.Boolean(),
+  },
+  { additionalProperties: false },
+);
+
+export type AuthMethodsResponse = Static<
+  typeof AuthMethodsResponseSchema
+>;
+
 /** Room name after trimming; uniqueness is not required (design §5.3). */
 export const RoomNameSchema = Type.String({
   minLength: ROOM_NAME_MIN_LENGTH,
@@ -97,6 +112,39 @@ export const ParticipantSchema = Type.Object(
 
 export type Participant = Static<typeof ParticipantSchema>;
 
+/** Body of `GET /rooms/:roomId`: the summary plus the live participant list. */
+export const RoomDetailSchema = Type.Object(
+  {
+    room: RoomSummarySchema,
+    participants: Type.Array(ParticipantSchema),
+  },
+  { additionalProperties: false },
+);
+
+export type RoomDetail = Static<typeof RoomDetailSchema>;
+
+export const RoomMemberRoleSchema = Type.Union([
+  Type.Literal("owner"),
+  Type.Literal("member"),
+]);
+
+/** Roster entry returned by `GET /rooms/:roomId/members`. */
+export const RoomMemberSummarySchema = Type.Object(
+  {
+    userId: Type.String(),
+    name: Type.String(),
+    pictureUrl: Type.Union([Type.String(), Type.Null()]),
+    role: RoomMemberRoleSchema,
+    /** ISO 8601 timestamp. */
+    joinedAt: Type.String(),
+    /** ISO 8601 timestamp, null before the member's first join event. */
+    lastSeenAt: Type.Union([Type.String(), Type.Null()]),
+  },
+  { additionalProperties: false },
+);
+
+export type RoomMemberSummary = Static<typeof RoomMemberSummarySchema>;
+
 /** Body of `POST /api/rooms/:roomId/join` (also used to refresh a token). */
 export const JoinResponseSchema = Type.Object(
   {
@@ -140,3 +188,23 @@ export const AdminAllowlistEntrySchema = Type.Object(
 );
 
 export type AdminAllowlistEntry = Static<typeof AdminAllowlistEntrySchema>;
+
+/** Entry of `GET /api/admin/users`. */
+export const AdminUserEntrySchema = Type.Object(
+  {
+    id: Type.String(),
+    email: Type.String(),
+    name: Type.String(),
+    pictureUrl: Type.Union([Type.String(), Type.Null()]),
+    isAdmin: Type.Boolean(),
+    /** ISO 8601 timestamp. */
+    createdAt: Type.String(),
+    /** ISO 8601 timestamp, null before the first login. */
+    lastLoginAt: Type.Union([Type.String(), Type.Null()]),
+    /** Sessions that are unrevoked and unexpired at read time. */
+    sessionCount: Type.Integer({ minimum: 0 }),
+  },
+  { additionalProperties: false },
+);
+
+export type AdminUserEntry = Static<typeof AdminUserEntrySchema>;

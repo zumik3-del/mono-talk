@@ -3,19 +3,33 @@ import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { act, createElement, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { MeResponse, RoomSummary } from "@mono-talk/shared";
+import { ApiRequestError } from "../src/api/client";
 
 /**
- * The room list after #2821/#2825: the whole card is the only entry point, the
- * "Open" chip and the online/member caption are gone, and the card carries the
- * right-aligned active/max occupancy instead. The pre-fix revision rendered the
- * chip and caption and no count, so these tests fail against it.
+ * The room list after #2821/#2825 and the primitive adoption of #2851: the whole
+ * card is the only entry point, the "Open" chip and the online/member caption
+ * are gone, the card carries the right-aligned active/max occupancy (or the
+ * localised "no data" when the API reports null) plus a decorative chevron, and
+ * the create-room field is a hidden-label `FormField`. The pre-#2851 revision
+ * rendered `-/max`, an `aria-label` input and no chevron, so the rebaselined
+ * assertions below fail against it.
  */
 
 /** Mutable per-test answer for the mocked `/rooms` client module. */
-const state: { rooms: RoomSummary[] } = { rooms: [] };
+const state: { rooms: RoomSummary[]; error: unknown; fetchCalls: number } = {
+  rooms: [],
+  error: null,
+  fetchCalls: 0,
+};
 
 mock.module("../src/api/rooms", () => ({
-  fetchRooms: (): Promise<RoomSummary[]> => Promise.resolve(state.rooms),
+  fetchRooms: (): Promise<RoomSummary[]> => {
+    state.fetchCalls += 1;
+    if (state.error !== null) {
+      return Promise.reject(state.error);
+    }
+    return Promise.resolve(state.rooms);
+  },
   createRoom: (): Promise<never> =>
     Promise.reject(new Error("createRoom must not be called")),
   fetchRoom: (): Promise<never> =>
@@ -80,6 +94,8 @@ let logouts: number;
 
 beforeEach(() => {
   state.rooms = [room()];
+  state.error = null;
+  state.fetchCalls = 0;
   navigations = [];
   logouts = 0;
   globalThis.localStorage.setItem("mono-talk.locale", "en");
@@ -189,12 +205,36 @@ describe("RoomsScreen card entry", () => {
     expect(activeCount("room-1")).toBe("0/15");
   });
 
-  test("a null active count falls back to '-/max'", async () => {
+  test("a null active count renders the localised empty count, not a bare hyphen", async () => {
     state.rooms = [room({ activeCount: null })];
     await render();
 
-    expect(activeCount("room-1")).toBe("-/15");
-    expect(card("room-1")?.textContent).toBe("Sunday ride-/15");
+    expect(activeCount("room-1")).toBe("no data");
+    expect(card("room-1")?.textContent).toBe("Sunday rideno data");
+    // No bare "-" placeholder survives anywhere in the card.
+    expect(activeCount("room-1")).not.toContain("-");
+  });
+
+  test("the Russian null count reads «нет данных»", async () => {
+    globalThis.localStorage.setItem("mono-talk.locale", "ru");
+    state.rooms = [room({ activeCount: null })];
+    await render();
+
+    expect(activeCount("room-1")).toBe("нет данных");
+    expect(card("room-1")?.textContent).toBe("Sunday ride" + "нет данных");
+  });
+
+  test("the entry chevron is decorative and adds no card text", async () => {
+    await render();
+
+    const entry = card("room-1");
+    const chevron = entry?.querySelector("svg");
+    expect(chevron).not.toBeNull();
+    // Screen readers must read name + count only, so the affordance carries no
+    // text and no accessible name of its own.
+    expect(chevron?.getAttribute("aria-hidden")).toBe("true");
+    expect(chevron?.querySelector("title")).toBeNull();
+    expect(entry?.textContent).toBe("Sunday ride1/15");
   });
 
   test("the Russian card carries neither Открыть nor the online caption", async () => {
@@ -221,7 +261,7 @@ describe("RoomsScreen card entry", () => {
 
     expect(navigations).toEqual(["/rooms/room-b"]);
     expect(card("room-a")?.textContent).toBe("Alpha2/15");
-    expect(card("room-b")?.textContent).toBe("Bravo-/15");
+    expect(card("room-b")?.textContent).toBe("Bravono data");
   });
 
   test("the profile trigger still sits in the header of the list", async () => {
@@ -232,34 +272,142 @@ describe("RoomsScreen card entry", () => {
   });
 });
 
-describe("RoomsScreen create-room form (#2828)", () => {
-  test("no visible 'Room name' text, but the input keeps its accessible name", async () => {
+describe("RoomsScreen load error (#2842)", () => {
+  function errorButton(label: string): HTMLButtonElement | null {
+    return (
+      [...container.querySelectorAll<HTMLButtonElement>("button")].find(
+        (button) => button.textContent === label,
+      ) ?? null
+    );
+  }
+
+  test("a 401 from the room lookup offers a fresh sign-in instead of Retry", async () => {
+    state.error = new ApiRequestError("unauthenticated", 401, null);
     await render();
 
-    const form = container.querySelector("form");
-    const input = form?.querySelector<HTMLInputElement>('input[type="text"]');
+    expect(container.textContent).toContain("Could not load the rooms.");
+    expect(container.textContent).toContain(
+      "Your session ended. Sign in again.",
+    );
+
+    const relogin = container.querySelector<HTMLButtonElement>(
+      '[data-testid="rooms-relogin"]',
+    );
+    expect(relogin).not.toBeNull();
+    expect(relogin?.textContent).toBe("Back to sign in");
+    // Retrying the same rejected cookie cannot help.
+    expect(errorButton("Retry")).toBeNull();
+    expect(state.fetchCalls).toBe(1);
+
+    await click(relogin as HTMLButtonElement);
+    expect(logouts).toBe(1);
+  });
+
+  test("a 403 from the room lookup also takes the re-login path", async () => {
+    state.error = new ApiRequestError("not allowed", 403, "NOT_ALLOWED");
+    await render();
+
+    expect(container.textContent).toContain(
+      "Your session ended. Sign in again.",
+    );
+    expect(
+      container.querySelector('[data-testid="rooms-relogin"]'),
+    ).not.toBeNull();
+    expect(errorButton("Retry")).toBeNull();
+    expect(logouts).toBe(0);
+  });
+
+  test("a non-auth failure keeps the Retry button and reloads the list", async () => {
+    state.error = new Error("network down");
+    await render();
+
+    expect(container.textContent).toContain("Could not load the rooms.");
+    expect(
+      container.querySelector('[data-testid="rooms-relogin"]'),
+    ).toBeNull();
+    const retry = errorButton("Retry");
+    expect(retry).not.toBeNull();
+    expect(state.fetchCalls).toBe(1);
+
+    state.error = null;
+    state.rooms = [room()];
+    await click(retry as HTMLButtonElement);
+
+    expect(state.fetchCalls).toBe(2);
+    expect(card("room-1")).not.toBeNull();
+    expect(container.textContent).not.toContain("Could not load the rooms.");
+  });
+});
+
+describe("RoomsScreen heading (#2851)", () => {
+  test("one page title, not the app title plus a duplicate section title", async () => {
+    await render();
+
+    const headings = [...container.querySelectorAll("h1, h2, h3")];
+    expect(headings.map((heading) => heading.tagName)).toEqual(["H1", "H2"]);
+    expect(headings.map((heading) => heading.textContent)).toEqual([
+      "Rooms",
+      "Create a room",
+    ]);
+    expect(container.querySelectorAll("h1")).toHaveLength(1);
+  });
+
+  test("the single title is localised", async () => {
+    globalThis.localStorage.setItem("mono-talk.locale", "ru");
+    await render();
+
+    const headings = [...container.querySelectorAll("h1, h2, h3")];
+    expect(headings.map((heading) => heading.textContent)).toEqual([
+      "Комнаты",
+      "Создать комнату",
+    ]);
+  });
+});
+
+describe("RoomsScreen create-room form (#2828, hidden-label FormField since #2851)", () => {
+  /** The one input and its associated label of the create-room form. */
+  function field(): {
+    form: HTMLFormElement | null;
+    input: HTMLInputElement | null;
+    label: HTMLLabelElement | null;
+  } {
+    const form = container.querySelector<HTMLFormElement>("form");
+    const input = form?.querySelector<HTMLInputElement>('input[type="text"]') ?? null;
+    const label =
+      input === null
+        ? null
+        : (form?.querySelector<HTMLLabelElement>(`label[for="${input.id}"]`) ??
+          null);
+    return { form, input, label };
+  }
+
+  test("the label is screen-reader only and still names the input", async () => {
+    await render();
+
+    const { form, input, label } = field();
     expect(form).not.toBeNull();
     expect(input).not.toBeNull();
 
-    // The visible label element is gone from the form...
-    expect(form?.querySelector("label")).toBeNull();
-    expect(form?.textContent).not.toContain("Room name");
-    // ...while the translated label remains the input's accessible name and
-    // the placeholder is untouched.
-    expect(input?.getAttribute("aria-label")).toBe("Room name");
+    // One label, associated with the input instead of a duplicated aria-label...
+    expect(form?.querySelectorAll("label")).toHaveLength(1);
+    expect(label?.textContent).toBe("Room name");
+    expect(label?.className).toContain("sr-only");
+    expect(input?.getAttribute("aria-label")).toBeNull();
+    // ...so nothing renders the label as visible copy above the field.
+    expect(label?.className).not.toContain("text-muted");
     expect(input?.getAttribute("placeholder")).toBe("Sunday ride");
     expect(input?.hasAttribute("required")).toBe(true);
   });
 
-  test("the Russian form hides 'Название комнаты' but keeps it as the aria-label", async () => {
+  test("the Russian label stays hidden but reads «Название комнаты»", async () => {
     globalThis.localStorage.setItem("mono-talk.locale", "ru");
     await render();
 
-    const form = container.querySelector("form");
-    const input = form?.querySelector<HTMLInputElement>('input[type="text"]');
-    expect(form?.querySelector("label")).toBeNull();
-    expect(form?.textContent).not.toContain("Название комнаты");
-    expect(input?.getAttribute("aria-label")).toBe("Название комнаты");
+    const { input, label } = field();
+    expect(label?.textContent).toBe("Название комнаты");
+    expect(label?.className).toContain("sr-only");
+    expect(input?.getAttribute("aria-label")).toBeNull();
     expect(input?.getAttribute("placeholder")).toBe("Воскресная покатушка");
   });
 });
+

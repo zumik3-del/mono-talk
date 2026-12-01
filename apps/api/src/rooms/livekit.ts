@@ -58,8 +58,8 @@ export interface LiveKitService {
   /**
    * Removes one participant; a missing participant is not an error.
    *
-   * Each call carries a deadline (`REMOVE_PARTICIPANT_TIMEOUT_MS`), so a hung
-   * LiveKit cannot outlive the bounded retry that calls it.
+   * The composition root bounds each call (`REMOVE_PARTICIPANT_TIMEOUT_MS`),
+   * so a hung LiveKit cannot outlive the bounded retry that calls it.
    */
   removeParticipant(roomId: string, identity: string): Promise<void>;
   mintToken(input: MintTokenInput): Promise<MintedToken>;
@@ -107,6 +107,20 @@ export const REMOVE_PARTICIPANT_RETRY_DELAY_MS = 1_000;
  */
 export const REMOVE_PARTICIPANT_TIMEOUT_MS = 3_000;
 
+/**
+ * Per-call deadline for every other LiveKit management call the API makes
+ * (CreateRoom, DeleteRoom, ListParticipants).
+ *
+ * The composition root applies it through `withLiveKitDeadlines`, so a hung
+ * call fails a single request instead of holding it open until the client's
+ * own (much longer) default and, on `GET /rooms`, instead of stalling the
+ * whole list.
+ */
+export const LIVEKIT_REQUEST_TIMEOUT_MS = 3_000;
+
+/** Per-call deadline for token issuance (local JWT signing). */
+export const LIVEKIT_TOKEN_TIMEOUT_MS = 3_000;
+
 /** Raised when a LiveKit call exceeds its deadline; never carries secrets. */
 export class LiveKitTimeoutError extends Error {
   readonly timeoutMs: number;
@@ -149,30 +163,71 @@ async function withDeadline<T>(
   }
 }
 
+/** Per-call deadlines applied by `withLiveKitDeadlines`; 0 disables a guard. */
+export interface LiveKitDeadlineOptions {
+  readonly requestTimeoutMs?: number;
+  readonly removeParticipantTimeoutMs?: number;
+  readonly tokenTimeoutMs?: number;
+}
+
 /**
- * Bounds every `removeParticipant` call of `livekit` by `timeoutMs`.
+ * Bounds every method of `livekit` by an explicit per-call deadline.
  *
- * Applied at the LiveKitService boundary, so the bounded retry, the webhook
- * allowlist backstop and the kick route all share one deadline. Every other
- * method is delegated unchanged. `timeoutMs` is injectable so tests exercise
- * the deadline with a hanging fake instead of the wall clock.
+ * Applied once in the composition root (`createApp`) to whatever service was
+ * resolved, so the real adapter and an injected fake are bounded alike and no
+ * LiveKit call (CreateRoom, DeleteRoom, ListParticipants, RemoveParticipant,
+ * token issuance) can outlive its deadline. A timeout rejects with
+ * `LiveKitTimeoutError`; route code turns that into the standard error
+ * envelope (or a null occupancy count) instead of an unhandled rejection.
+ */
+export function withLiveKitDeadlines(
+  livekit: LiveKitService,
+  options: LiveKitDeadlineOptions = {},
+): LiveKitService {
+  const requestTimeoutMs =
+    options.requestTimeoutMs ?? LIVEKIT_REQUEST_TIMEOUT_MS;
+  const removeTimeoutMs =
+    options.removeParticipantTimeoutMs ?? REMOVE_PARTICIPANT_TIMEOUT_MS;
+  const tokenTimeoutMs = options.tokenTimeoutMs ?? LIVEKIT_TOKEN_TIMEOUT_MS;
+
+  return {
+    createRoom: (roomId) =>
+      withDeadline(livekit.createRoom(roomId), requestTimeoutMs, "CreateRoom"),
+    deleteRoom: (roomId) =>
+      withDeadline(livekit.deleteRoom(roomId), requestTimeoutMs, "DeleteRoom"),
+    listParticipants: (roomId) =>
+      withDeadline(
+        livekit.listParticipants(roomId),
+        requestTimeoutMs,
+        "ListParticipants",
+      ),
+    removeParticipant: (roomId, identity) =>
+      withDeadline(
+        livekit.removeParticipant(roomId, identity),
+        removeTimeoutMs,
+        "RemoveParticipant",
+      ),
+    mintToken: (input) =>
+      withDeadline(livekit.mintToken(input), tokenTimeoutMs, "MintToken"),
+  };
+}
+
+/**
+ * Bounds only `removeParticipant` by `timeoutMs`; every other method is
+ * delegated unchanged.
+ *
+ * Kept for the focused RemoveParticipant deadline suites. Production bounds
+ * the whole service through `withLiveKitDeadlines` in the composition root.
  */
 export function withRemoveParticipantDeadline(
   livekit: LiveKitService,
   timeoutMs: number = REMOVE_PARTICIPANT_TIMEOUT_MS,
 ): LiveKitService {
-  return {
-    createRoom: (roomId) => livekit.createRoom(roomId),
-    deleteRoom: (roomId) => livekit.deleteRoom(roomId),
-    listParticipants: (roomId) => livekit.listParticipants(roomId),
-    removeParticipant: (roomId, identity) =>
-      withDeadline(
-        livekit.removeParticipant(roomId, identity),
-        timeoutMs,
-        "RemoveParticipant",
-      ),
-    mintToken: (input) => livekit.mintToken(input),
-  };
+  return withLiveKitDeadlines(livekit, {
+    requestTimeoutMs: 0,
+    removeParticipantTimeoutMs: timeoutMs,
+    tokenTimeoutMs: 0,
+  });
 }
 
 function errorCode(error: unknown): number | string | null {
@@ -267,17 +322,8 @@ function adminUrl(websocketUrl: string): string {
   return websocketUrl.replace(/^ws:/, "http:").replace(/^wss:/, "https:");
 }
 
-/** Test seam for the real adapter; production uses the compiled defaults. */
-export interface LiveKitServiceOptions {
-  /** Per-call RemoveParticipant deadline; defaults to 3 s. */
-  readonly removeParticipantTimeoutMs?: number;
-}
-
 /** Builds the real adapter, or null when LiveKit is not configured. */
-export function createLiveKitService(
-  config: ApiConfig,
-  options: LiveKitServiceOptions = {},
-): LiveKitService | null {
+export function createLiveKitService(config: ApiConfig): LiveKitService | null {
   const { url, apiKey, apiSecret } = config.livekit;
   if (url === null || apiKey === null || apiSecret === null) {
     return null;
@@ -358,10 +404,9 @@ export function createLiveKitService(
     },
   };
 
-  return withRemoveParticipantDeadline(
-    service,
-    options.removeParticipantTimeoutMs ?? REMOVE_PARTICIPANT_TIMEOUT_MS,
-  );
+  // Deadlines are applied once by the composition root (createApp), so this
+  // adapter stays a thin SDK wrapper and every resolved service is bounded.
+  return service;
 }
 
 /** Minimal JWT payload decoder; avoids pulling a jose dependency into routes. */
