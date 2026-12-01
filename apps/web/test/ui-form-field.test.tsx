@@ -299,6 +299,43 @@ describe("FormField description states", () => {
   });
 });
 
+describe("FormField trailing control", () => {
+  test("renders the control inside the field and reserves room for it", async () => {
+    await mount(
+      createElement(FormField, {
+        label: "Room name",
+        trailing: createElement(
+          "button",
+          { type: "button", "data-testid": "draw" },
+          "Draw",
+        ),
+      }),
+    );
+
+    const field = input();
+    const wrapper = field.parentElement;
+    expect(wrapper?.className).toContain("relative");
+    expect(wrapper?.contains(document.querySelector('[data-testid="draw"]'))).toBe(
+      true,
+    );
+    expect(field.classList.contains("pr-12")).toBe(true);
+  });
+
+  test("without a trailing control nothing is reserved", async () => {
+    await mount(createElement(FormField, { label: "Room name" }));
+
+    const field = input();
+    expect(field.classList.contains("pr-12")).toBe(false);
+    expect(field.parentElement?.querySelector("button")).toBeNull();
+  });
+
+  test("the control keeps the 44px tap target", async () => {
+    await mount(createElement(FormField, { label: "Room name" }));
+
+    expect(input().classList.contains("min-h-11")).toBe(true);
+  });
+});
+
 describe("FormField pass-through", () => {
   test("forwards type, placeholder, value, disabled, testId and wrapper className", async () => {
     await mount(

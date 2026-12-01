@@ -94,12 +94,30 @@ async function openRooms(page: Page): Promise<void> {
 
   // The create-room input is a hidden-label FormField: the sr-only label gives
   // it the accessible name, and there is no aria-label or visible caption.
-  const nameField = page.getByLabel("Room name");
+  const nameField = page.getByLabel("Room name", { exact: true });
   await expect(nameField).toBeVisible();
   await expect(nameField).toHaveAttribute("placeholder", "Sunday ride");
   const label = page.locator("label", { hasText: "Room name" });
   await expect(label).toHaveCount(1);
   await expect(label).toHaveClass(/\bsr-only\b/);
+
+  const randomControl = page.getByRole("button", {
+    name: "Random room name",
+  });
+  await expect(randomControl).toBeVisible();
+  const pathnameBeforeClick = new URL(page.url()).pathname;
+  await randomControl.click();
+  const generated = await nameField.inputValue();
+  const maxLength = Number(await nameField.getAttribute("maxlength"));
+  expect(maxLength).toBeGreaterThan(0);
+  expect(generated.length).toBeGreaterThan(0);
+  expect(generated.length).toBeLessThanOrEqual(maxLength);
+  expect(new URL(page.url()).pathname).toBe(pathnameBeforeClick);
+  await expect(
+    page.getByRole("heading", { name: "Rooms", level: 1 }),
+  ).toBeVisible();
+  await expect(page.getByTestId("leave-button")).toHaveCount(0);
+  await nameField.fill("");
 
   // The room card is the only join affordance: name + active/max, plus a
   // decorative chevron that must not add text or an accessible name.

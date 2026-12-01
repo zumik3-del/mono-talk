@@ -21,6 +21,7 @@ import { FormField } from "../components/ui/FormField";
 import { IconButton } from "../components/ui/IconButton";
 import { SECTION_TITLE } from "../components/ui/heading";
 import { cn } from "../components/ui/cn";
+import { pickNameIdea } from "../rooms/nameIdea";
 
 export interface RoomsScreenProps {
   readonly me: MeResponse;
@@ -113,6 +114,10 @@ export function RoomsScreen({ me, onLogout, onNavigate }: RoomsScreenProps) {
     },
     [name, onNavigate],
   );
+
+  const randomizeName = useCallback((): void => {
+    setName(pickNameIdea(t("roomNameIdeas")));
+  }, [t]);
 
   const openRename = useCallback((room: RoomSummary): void => {
     setRenameTarget(room);
@@ -339,7 +344,36 @@ export function RoomsScreen({ me, onLogout, onNavigate }: RoomsScreenProps) {
                 setName(event.target.value);
               }}
               placeholder={t("roomCreatePlaceholder")}
+              testId="room-create-input"
               className="min-w-0 flex-1"
+              trailing={
+                <IconButton
+                  label={t("roomRandomName")}
+                  testId="room-create-random"
+                  onClick={randomizeName}
+                >
+                  <svg
+                    aria-hidden="true"
+                    viewBox="0 0 20 20"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.5"
+                    className="size-4"
+                  >
+                    <rect
+                      x="3.25"
+                      y="3.25"
+                      width="13.5"
+                      height="13.5"
+                      rx="3.5"
+                    />
+                    <circle cx="7.25" cy="7.25" r="1" fill="currentColor" />
+                    <circle cx="12.75" cy="7.25" r="1" fill="currentColor" />
+                    <circle cx="7.25" cy="12.75" r="1" fill="currentColor" />
+                    <circle cx="12.75" cy="12.75" r="1" fill="currentColor" />
+                  </svg>
+                </IconButton>
+              }
             />
             <Button type="submit" busy={busy}>
               {t("roomCreateButton")}
