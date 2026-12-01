@@ -184,6 +184,12 @@ export class CallSession {
   private roomName: string | null = null;
   /** Last manual-mute intent published as an attribute (change detector). */
   private publishedMicIntent: MicIntent | null = null;
+  /**
+   * True while a reconnect restores the latch. That path publishes the restored
+   * intent itself, so the controller notification must not send the same value
+   * first (#2872).
+   */
+  private restoringLatch = false;
   private readonly unsubscribeTransmit: () => void;
 
   constructor(roomId: string, me: MeResponse, deps: CallSessionDependencies = defaultDependencies()) {
@@ -435,7 +441,10 @@ export class CallSession {
           return;
         }
         this.reconnectAttempt = 0;
-        this.controller.notifyReconnected();
+        // Restores the pre-reconnect latch and always republishes the intent:
+        // the SDK may have restarted the connection as a brand-new join, whose
+        // token carries no attributes (#2872).
+        this.republishAfterReconnect();
         this.setPhase("connected");
       })
       .on(RoomEvent.Disconnected, (reason?: DisconnectReason) => {
@@ -577,9 +586,9 @@ export class CallSession {
           }
           this.reconnectAttempt = 0;
           this.errorCode = null;
-          // Restores the pre-reconnect latch; never opens the mic on its own.
-          this.controller.notifyReconnected();
-          this.publishMicIntent(true);
+          // Restores the pre-reconnect latch and republishes it; never opens
+          // the mic on its own.
+          this.republishAfterReconnect();
           this.setPhase("connected");
           return;
         } catch (error) {
@@ -854,6 +863,12 @@ export class CallSession {
    * call, the gate or the latch.
    */
   private publishMicIntent(force = false): void {
+    if (this.controller.getSnapshot().state === "Suspended") {
+      // The link is down and `disconnected` cleared the latch, so any write
+      // here would tell the room "on". Every caller republishes once the
+      // reconnect has restored the latch (#2872).
+      return;
+    }
     const intent = this.micIntent();
     if (!force && intent === this.publishedMicIntent) {
       return;
@@ -867,17 +882,42 @@ export class CallSession {
   }
 
   /**
+   * Restores the pre-reconnect latch and republishes the intent in one write.
+   *
+   * A media reconnect is either a resume, where the server keeps the
+   * participant and its attributes, or a full SDK restart (`sendLeave` plus a
+   * fresh join whose token carries no attributes), so the intent is always
+   * sent again. The controller notification is wrapped because restoring the
+   * latch also notifies this class, which would otherwise publish the same
+   * value first (#2869, #2872).
+   */
+  private republishAfterReconnect(): void {
+    this.restoringLatch = true;
+    try {
+      this.controller.notifyReconnected();
+    } finally {
+      this.restoringLatch = false;
+    }
+    this.publishMicIntent(true);
+  }
+
+  /**
    * The controller publishes a new snapshot for every gate move as well, so
    * this only reacts to a change of the latch: VAD open/close must never reach
    * the attribute.
    */
   private readonly onTransmitChanged = (): void => {
-    // `disconnected` clears the latch until `reconnected` restores it (design
-    // §8.4), so publishing or re-rendering here would flip every other rider's
-    // view of this rider to "on" for the whole reconnect. The suspended roster
-    // stays frozen at the last intent; the forced publish after reconnect sends
-    // the restored latch (#2869).
-    if (this.controller.getSnapshot().state === "Suspended") {
+    // While the link is down, the roster still follows the live latch - a tap
+    // during the outage must show on the local row at once - but nothing is
+    // published: `disconnected` clears the latch until `reconnected` restores
+    // it (design §8.4), and a write here would flip every other rider's view
+    // of this rider to "on". The reconnect republishes the restored latch, and
+    // that restore is its single write (#2869, #2872).
+    if (
+      this.controller.getSnapshot().state === "Suspended" ||
+      this.restoringLatch
+    ) {
+      this.refreshParticipants();
       return;
     }
     if (this.micIntent() === this.publishedMicIntent) {
