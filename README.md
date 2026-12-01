@@ -1,5 +1,11 @@
 # Mono Talk
 
+[![CI](https://github.com/zumik3-del/mono-talk/actions/workflows/ci.yml/badge.svg)](https://github.com/zumik3-del/mono-talk/actions/workflows/ci.yml)
+[![CodeQL](https://github.com/zumik3-del/mono-talk/actions/workflows/codeql.yml/badge.svg)](https://github.com/zumik3-del/mono-talk/actions/workflows/codeql.yml)
+[![Security Audit](https://github.com/zumik3-del/mono-talk/actions/workflows/security.yml/badge.svg)](https://github.com/zumik3-del/mono-talk/actions/workflows/security.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Bun](https://img.shields.io/badge/bun-runtime-%23000000?logo=bun)](https://bun.sh)
+
 Android-first hands-free voice for group motorcycle/monowheel rides:
 a browser PWA, no app install. This repository currently contains a runnable
 application - Google OAuth and sessions, rooms with LiveKit tokens, and a
@@ -288,3 +294,15 @@ image. Nothing has to be rebuilt or checked out.
 3. Hands-free VAD audio pipeline (Opus ~24 kbps, DTX and RED) and the
    active-speaker UI.
 4. TURN on 443 through the nginx `stream` block, TLS and real TURN credentials.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the development setup, conventions
+and pull-request rules. Security issues go through [SECURITY.md](SECURITY.md),
+not the public issue tracker.
+
+## License
+
+MIT
+
+Please note that this project is released with a [Contributor Code of Conduct](CODE_OF_CONDUCT.md). By participating in this project you agree to abide by its terms.
