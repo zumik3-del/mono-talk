@@ -1014,6 +1014,7 @@ export class CallSession {
 
   private handleJoinError(error: unknown): void {
     this.clearRefreshTimer();
+    this.clearMicRetryTimer();
     if (error instanceof ApiRequestError) {
       const auth = isAuthFailure(error);
       const code = error.code;
