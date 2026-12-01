@@ -528,17 +528,15 @@ function InCall({
               </h3>
               <ul data-testid="participants" className="flex flex-col gap-2">
                 {call.participants.map((participant) => {
-                  const micState: MicState = participant.isLocal
-                    ? transmit.isMuted
-                      ? "muted"
-                      : transmit.isTransmitting
-                        ? "speaking"
-                        : "silent"
-                    : participant.microphoneEnabled
-                      ? participant.isSpeaking
-                        ? "speaking"
-                        : "silent"
-                      : "muted";
+                  // One derivation for both rows: the manual mute is intent and
+                  // wins over the speaking state, which for the local rider is
+                  // the gate and for a remote rider the active-speaker set.
+                  const micState = micStateOf(
+                    participant.isMutedByUser,
+                    participant.isLocal
+                      ? transmit.isTransmitting
+                      : participant.isSpeaking,
+                  );
                   return (
                     <li
                       key={participant.identity}
@@ -548,11 +546,7 @@ function InCall({
                         name={participant.name}
                         pictureUrl={participant.pictureUrl}
                         size="md"
-                        speaking={
-                          participant.isLocal
-                            ? transmit.isTransmitting
-                            : participant.isSpeaking
-                        }
+                        speaking={micState === "speaking"}
                       />
                       <span className="min-w-0 flex-1 truncate text-sm">
                         {participant.name}
@@ -584,6 +578,19 @@ function InCall({
 
 /** Riders-list mic states: muted is crossed out, silent/speaking share the plain icon. */
 type MicState = "muted" | "silent" | "speaking";
+
+/**
+ * The single three-state meaning shared by the local and the remote rider rows
+ * (#2869). `isMutedByUser` is the rider's decision; the hands-free gate muting
+ * the publication is silence, not a mute. A muted rider is never "speaking",
+ * so the avatar ring and the crossed icon cannot disagree.
+ */
+function micStateOf(isMutedByUser: boolean, isSpeaking: boolean): MicState {
+  if (isMutedByUser) {
+    return "muted";
+  }
+  return isSpeaking ? "speaking" : "silent";
+}
 
 const MIC_TONE_CLASSES: Readonly<Record<MicState, string>> = {
   muted: "text-mic-muted",

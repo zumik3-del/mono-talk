@@ -16,9 +16,10 @@ import type { JoinResponse, MeResponse } from "@mono-talk/shared";
 import type { CallSession } from "../src/livekit/session";
 
 /**
- * The riders list after #2828: local and remote riders share one three-state mic
- * icon, driven from the transmit snapshot / the LiveKit publication, and the
- * "Nobody else is here yet." hint is gone from both locales.
+ * The riders list after #2828/#2869: local and remote riders share one
+ * three-state mic icon, driven from the transmit latch / the `mic` participant
+ * attribute (never the published track, which the hands-free gate mutes), and
+ * the "Nobody else is here yet." hint is gone from both locales.
  *
  * The wire is stubbed exactly like room-screen.test.tsx (no LiveKit server in a
  * unit test); the render path, the transmit controller and its state machine are
@@ -75,24 +76,22 @@ mock.module("../src/api/rooms", () => ({
   leaveRoom: async () => undefined,
 }));
 
-/** A remote rider as the session sees it: identity, name, metadata, mic flag. */
+/** A remote rider as the session sees it: identity, name, metadata, attributes. */
 class FakeRemoteParticipant {
   isSpeaking = false;
+  /**
+   * The published track's mute state. The hands-free gate mutes the publication
+   * after every pause, so `false` here is silence, never a manual mute (#2870).
+   */
+  public isMicrophoneEnabled = true;
   readonly metadata: string | undefined = undefined;
 
   constructor(
     readonly identity: string,
     readonly name: string,
-    private enabled: boolean,
+    /** Participant attributes; `{ mic: "muted" }` means "pressed Mute". */
+    public attributes: Record<string, string> = {},
   ) {}
-
-  get isMicrophoneEnabled(): boolean {
-    return this.enabled;
-  }
-
-  setMicrophoneEnabled(enabled: boolean): void {
-    this.enabled = enabled;
-  }
 }
 
 class FakeMediaStreamTrack {
@@ -238,6 +237,9 @@ function stubWire(room: Room): void {
   record.disconnect = async () => undefined;
   record.startAudio = async () => true;
   record.dispose = async () => undefined;
+  // The mute intent is a signal-layer update and there is no server here.
+  (room.localParticipant as unknown as Record<string, unknown>).setAttributes =
+    async () => undefined;
 }
 
 let registered = false;
@@ -411,6 +413,24 @@ function micOf(row: HTMLLIElement): Mic {
   };
 }
 
+/** The avatar mark of one rider row and whether it draws the speaking ring. */
+function avatarOf(row: HTMLLIElement): {
+  readonly speakingRing: boolean;
+  readonly speakingBorder: boolean;
+} {
+  const element = row.firstElementChild;
+  if (
+    !(element instanceof HTMLElement) ||
+    !element.classList.contains("rounded-full")
+  ) {
+    throw new Error("the riders row must start with the avatar");
+  }
+  return {
+    speakingRing: element.classList.contains("ring-2"),
+    speakingBorder: element.classList.contains("border-mic-speaking"),
+  };
+}
+
 async function emitRoomEvent(
   event: RoomEvent,
   ...args: unknown[]
@@ -434,6 +454,31 @@ function addRemote(rider: FakeRemoteParticipant): void {
 async function connectRemote(rider: FakeRemoteParticipant): Promise<void> {
   addRemote(rider);
   await emitRoomEvent(RoomEvent.ParticipantConnected, rider);
+}
+
+/**
+ * Applies a remote rider's attributes the way the wire does: the participant
+ * object changes first, then `ParticipantAttributesChanged` asks the roster to
+ * rebuild (#2870).
+ */
+async function setRemoteAttributes(
+  rider: FakeRemoteParticipant,
+  attributes: Record<string, string>,
+): Promise<void> {
+  rider.attributes = attributes;
+  await emitRoomEvent(
+    RoomEvent.ParticipantAttributesChanged,
+    attributes,
+    rider,
+  );
+}
+
+/** Puts a remote rider into the active-speaker list and repaints the roster. */
+async function markSpeaking(rider: FakeRemoteParticipant): Promise<void> {
+  rider.isSpeaking = true;
+  (onlySession().room as unknown as { activeSpeakers: unknown[] }).activeSpeakers =
+    [rider];
+  await emitRoomEvent(RoomEvent.ActiveSpeakersChanged, [rider]);
 }
 
 /** Feeds one worklet frame through the real `AudioWorkletNode.port.onmessage`. */
@@ -515,13 +560,53 @@ describe("in-call riders list: local mic state", () => {
     expect(mic.plain).toBe(true);
     expect(mic.crossed).toBe(false);
   });
+
+  test("armed -> grey, transmitting -> green, manual mute -> red, unmute -> grey", async () => {
+    await render();
+    await settle();
+
+    // Armed: the gate is closed but the rider never pressed Mute.
+    expect(micOf(rowOf("Rider")).tone).toBe("text-mic-silent");
+    expect(avatarOf(rowOf("Rider")).speakingRing).toBe(false);
+
+    // Transmitting: the gate opened on speech; icon and avatar ring agree.
+    await startVad();
+    await vad({ at: 0, rmsDb: -20, speech: true });
+    expect(micOf(rowOf("Rider")).tone).toBe("text-mic-speaking");
+    expect(avatarOf(rowOf("Rider")).speakingRing).toBe(true);
+    expect(avatarOf(rowOf("Rider")).speakingBorder).toBe(true);
+
+    // The rider pressed Mute mid-speech: the latch overrides the gate.
+    await act(async () => {
+      onlySession().controller.requestMute();
+    });
+    expect(onlySession().controller.getSnapshot().isMuted).toBe(true);
+    expect(micOf(rowOf("Rider")).tone).toBe("text-mic-muted");
+    expect(micOf(rowOf("Rider")).crossed).toBe(true);
+    expect(avatarOf(rowOf("Rider")).speakingRing).toBe(false);
+    expect(avatarOf(rowOf("Rider")).speakingBorder).toBe(false);
+
+    // Unmute re-arms the gate without transmitting: back to grey.
+    await act(async () => {
+      onlySession().controller.requestUnmute();
+    });
+    expect(onlySession().controller.getSnapshot()).toMatchObject({
+      state: "Armed",
+      isMuted: false,
+    });
+    expect(micOf(rowOf("Rider")).tone).toBe("text-mic-silent");
+    expect(micOf(rowOf("Rider")).crossed).toBe(false);
+    expect(avatarOf(rowOf("Rider")).speakingRing).toBe(false);
+  });
 });
 
 describe("in-call riders list: remote mic state", () => {
-  test("mic off renders the crossed rose icon", async () => {
+  test("a manual mute renders the crossed rose icon, even while silent", async () => {
     await render();
     await settle();
-    await connectRemote(new FakeRemoteParticipant("remote-1", "Mira", false));
+    await connectRemote(
+      new FakeRemoteParticipant("remote-1", "Mira", { mic: "muted" }),
+    );
 
     const mic = micOf(rowOf("Mira"));
     expect(mic.label).toBe("Microphone off");
@@ -530,10 +615,10 @@ describe("in-call riders list: remote mic state", () => {
     expect(mic.plain).toBe(false);
   });
 
-  test("mic on but quiet renders the plain grey icon", async () => {
+  test("a rider who never pressed Mute but is quiet renders the plain grey icon", async () => {
     await render();
     await settle();
-    const remote = new FakeRemoteParticipant("remote-1", "Mira", true);
+    const remote = new FakeRemoteParticipant("remote-1", "Mira", { mic: "on" });
     await connectRemote(remote);
 
     const mic = micOf(rowOf("Mira"));
@@ -543,10 +628,79 @@ describe("in-call riders list: remote mic state", () => {
     expect(mic.crossed).toBe(false);
   });
 
-  test("mic on and speaking renders the plain emerald icon", async () => {
+  test("a publication muted by the hands-free gate with no attribute is silent, not muted", async () => {
     await render();
     await settle();
-    const remote = new FakeRemoteParticipant("remote-1", "Mira", true);
+    // The gate closed the published track after a pause: there is no manual
+    // mute, so the row must stay grey (regression: red = track muted).
+    const remote = new FakeRemoteParticipant("remote-1", "Mira");
+    remote.isMicrophoneEnabled = false;
+    await connectRemote(remote);
+
+    const mic = micOf(rowOf("Mira"));
+    expect(mic.label).toBe("Microphone on");
+    expect(mic.tone).toBe("text-mic-silent");
+    expect(mic.plain).toBe(true);
+    expect(mic.crossed).toBe(false);
+    expect(avatarOf(rowOf("Mira")).speakingRing).toBe(false);
+  });
+
+  test("the mic attribute wins over active speech and clearing it restores green/grey", async () => {
+    await render();
+    await settle();
+    const remote = new FakeRemoteParticipant("remote-1", "Mira");
+    await connectRemote(remote);
+
+    // Speaking without a mute attribute: plain emerald icon and avatar ring.
+    await markSpeaking(remote);
+    expect(micOf(rowOf("Mira")).tone).toBe("text-mic-speaking");
+    expect(avatarOf(rowOf("Mira")).speakingRing).toBe(true);
+
+    // Pressing Mute while still in the active-speaker list: crossed icon and
+    // no ring, proving intent wins over the audio level.
+    await setRemoteAttributes(remote, { mic: "muted" });
+    expect(micOf(rowOf("Mira")).label).toBe("Microphone off");
+    expect(micOf(rowOf("Mira")).tone).toBe("text-mic-muted");
+    expect(micOf(rowOf("Mira")).crossed).toBe(true);
+    expect(avatarOf(rowOf("Mira")).speakingRing).toBe(false);
+
+    // Clearing the attribute repaints the row from the speaking set again.
+    await setRemoteAttributes(remote, {});
+    expect(micOf(rowOf("Mira")).tone).toBe("text-mic-speaking");
+    expect(avatarOf(rowOf("Mira")).speakingRing).toBe(true);
+
+    // Leaving the speaker list with the attribute still cleared: grey.
+    remote.isSpeaking = false;
+    (onlySession().room as unknown as { activeSpeakers: unknown[] }).activeSpeakers =
+      [];
+    await emitRoomEvent(RoomEvent.ActiveSpeakersChanged, []);
+    expect(micOf(rowOf("Mira")).tone).toBe("text-mic-silent");
+    expect(avatarOf(rowOf("Mira")).speakingRing).toBe(false);
+  });
+
+  test("a remote rider who never speaks flips to red on the attribute alone", async () => {
+    await render();
+    await settle();
+    // Never in the speaker list and the gate never opened: the only input is
+    // the out-of-band attribute, delivered by ParticipantAttributesChanged.
+    const remote = new FakeRemoteParticipant("remote-1", "Mira");
+    remote.isMicrophoneEnabled = false;
+    await connectRemote(remote);
+
+    expect(micOf(rowOf("Mira")).tone).toBe("text-mic-silent");
+
+    await setRemoteAttributes(remote, { mic: "muted" });
+
+    expect(micOf(rowOf("Mira")).label).toBe("Microphone off");
+    expect(micOf(rowOf("Mira")).tone).toBe("text-mic-muted");
+    expect(micOf(rowOf("Mira")).crossed).toBe(true);
+    expect(avatarOf(rowOf("Mira")).speakingRing).toBe(false);
+  });
+
+  test("a rider who never pressed Mute and is speaking renders the plain emerald icon", async () => {
+    await render();
+    await settle();
+    const remote = new FakeRemoteParticipant("remote-1", "Mira", { mic: "on" });
     await connectRemote(remote);
 
     remote.isSpeaking = true;
@@ -564,7 +718,9 @@ describe("in-call riders list: remote mic state", () => {
   test("a remote rider's tone does not follow the local gate", async () => {
     await render();
     await settle();
-    await connectRemote(new FakeRemoteParticipant("remote-1", "Mira", false));
+    await connectRemote(
+      new FakeRemoteParticipant("remote-1", "Mira", { mic: "muted" }),
+    );
 
     await act(async () => {
       onlySession().controller.requestMute();

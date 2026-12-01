@@ -107,6 +107,8 @@ describe("LiveKit token claims", () => {
     expect(grant.room).toBe("room-1");
     expect(grant.canPublish).toBe(true);
     expect(grant.canSubscribe).toBe(true);
+    // The manual-mute intent travels as a participant attribute (#2869).
+    expect(grant.canUpdateOwnMetadata).toBe(true);
     // No data channels in v0.1 (design §7.2).
     expect(grant.canPublishData).toBe(false);
   });
@@ -166,6 +168,10 @@ describe("LiveKit token claims", () => {
       const grant = videoGrant(memberPayload);
       expect(grant.room).toBe(room.id);
       expect(grant.roomJoin).toBe(true);
+      // The join endpoint mints the same attribute-write grant (#2870).
+      expect(grant.canUpdateOwnMetadata).toBe(true);
+      // Still no data channels for a member token.
+      expect(grant.canPublishData).toBe(false);
       expect(typeof memberPayload.exp).toBe("number");
       if (typeof memberPayload.exp !== "number") {
         throw new Error("token must carry exp");
