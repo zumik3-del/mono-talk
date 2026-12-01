@@ -63,7 +63,7 @@ const SIZES: Readonly<Record<ButtonSize, string>> = {
   xs: "px-2.5 text-xs",
   sm: "px-3 text-sm",
   md: "px-4 text-sm",
-  lg: "px-4 text-sm",
+  lg: "px-3 text-sm",
 };
 
 interface ButtonBaseProps {

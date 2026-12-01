@@ -469,8 +469,9 @@ function InCall({
                   {t(status.key)}
                 </span>
               </div>
-              <div className="-mt-7 flex max-w-full items-center gap-1 rounded-full border border-line bg-surface-panel p-1 shadow-lg">
+              <div className="-mt-7 flex w-[20rem] max-w-full items-center gap-1 rounded-full border border-line bg-surface-panel p-1 shadow-lg">
                 <Button
+                  className="flex-1"
                   shape="pill"
                   size="lg"
                   variant={transmit.isMuted ? "danger-quiet" : "secondary"}
@@ -491,6 +492,7 @@ function InCall({
                   className="h-6 w-px shrink-0 self-center bg-line"
                 />
                 <Button
+                  className="w-[5.25rem]"
                   shape="pill"
                   size="lg"
                   variant="ghost"
