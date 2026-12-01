@@ -16,6 +16,7 @@ import {
   type LocalTrackPublication,
   type TrackPublishOptions,
 } from "livekit-client";
+import { ApiRequestError } from "../src/api/client";
 import type { CallSession as CallSessionType } from "../src/livekit/session";
 
 Bun.plugin({
@@ -579,6 +580,122 @@ test("a pending retry waits out the outage and the reconnect republishes the lat
 
   await advance(60_000);
   expect(harness.writes).toHaveLength(3);
+  expect(warnCount()).toBe(1);
+
+  await harness.session.dispose();
+  expect(rejections).toHaveLength(0);
+});
+
+function rejectNextPublish(
+  harness: Harness,
+  error: unknown,
+): () => number {
+  const participant = harness.session.room.localParticipant as unknown as {
+    publishTrack: () => Promise<unknown>;
+  };
+  let attempts = 0;
+  participant.publishTrack = async () => {
+    attempts += 1;
+    throw error;
+  };
+  return () => attempts;
+}
+
+function pendingRetry(harness: Harness): Promise<void> {
+  harness.session.controller.requestMute();
+  return flush().then(() => {
+    harness.writes[1]?.reject(new Error("signalling down"));
+  });
+}
+
+test("an ApiRequestError from a failed republish clears the pending retry", async () => {
+  const harness = await joined();
+  useRetryClock();
+
+  await pendingRetry(harness);
+  await flush();
+  expect(jest.getTimerCount()).toBe(1);
+  expect(warnCount()).toBe(1);
+
+  const attempts = rejectNextPublish(
+    harness,
+    new ApiRequestError("internal", 500, "INTERNAL"),
+  );
+
+  await harness.session.retry();
+
+  expect(attempts()).toBe(1);
+  expect(harness.session.getSnapshot().phase).toBe("error");
+  expect(harness.session.getSnapshot().errorCode).toBe("INTERNAL");
+  expect(jest.getTimerCount()).toBe(0);
+
+  await advance(60_000);
+  expect(harness.writes).toHaveLength(2);
+  expect(warnCount()).toBe(1);
+
+  await harness.session.dispose();
+  expect(rejections).toHaveLength(0);
+});
+
+test("ROOM_FULL from a failed republish returns to prejoin with no retry", async () => {
+  const harness = await joined();
+  useRetryClock();
+
+  await pendingRetry(harness);
+  await flush();
+  expect(jest.getTimerCount()).toBe(1);
+
+  const attempts = rejectNextPublish(
+    harness,
+    new ApiRequestError("room full", 409, "ROOM_FULL"),
+  );
+
+  await harness.session.retry();
+
+  expect(attempts()).toBe(1);
+  expect(harness.session.getSnapshot().phase).toBe("prejoin");
+  expect(harness.session.getSnapshot().errorCode).toBe("ROOM_FULL");
+  expect(jest.getTimerCount()).toBe(0);
+
+  await advance(60_000);
+  expect(harness.writes).toHaveLength(2);
+  expect(warnCount()).toBe(1);
+
+  await harness.session.dispose();
+  expect(rejections).toHaveLength(0);
+});
+
+test("a permission error from a failed republish clears the pending retry", async () => {
+  const harness = await joined();
+  useRetryClock();
+
+  await pendingRetry(harness);
+  await flush();
+  expect(jest.getTimerCount()).toBe(1);
+
+  Object.defineProperty(navigator, "mediaDevices", {
+    configurable: true,
+    value: {
+      getUserMedia: async (): Promise<never> => {
+        throw new DOMException(
+          "microphone permission denied",
+          "NotAllowedError",
+        );
+      },
+    },
+  });
+
+  await harness.session.retry();
+
+  expect(harness.session.getSnapshot().phase).toBe("error");
+  expect(harness.session.controller.getSnapshot()).toMatchObject({
+    state: "Error",
+    error: "permission",
+  });
+  expect(jest.getTimerCount()).toBe(0);
+
+  await advance(60_000);
+  expect(harness.writes).toHaveLength(2);
   expect(warnCount()).toBe(1);
 
   await harness.session.dispose();
