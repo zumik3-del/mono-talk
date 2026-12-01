@@ -9,7 +9,11 @@ import { LiveKitTimeoutError } from "../src/rooms/livekit";
 import { OccupancyCache } from "../src/rooms/occupancy";
 import { auditEntries, rooms } from "../src/db/schema";
 import { createMigratedDatabase, type TempDatabase } from "./support/database";
-import { FakeLiveKit, liveKitNotFoundError } from "./support/rooms";
+import {
+  FakeLiveKit,
+  liveKitNotFoundError,
+  liveKitTwirpError,
+} from "./support/rooms";
 
 const NOW = Date.UTC(2026, 11, 1, 12, 0, 0);
 const MINUTE_MS = 60_000;
@@ -382,6 +386,42 @@ describe("idle room verification failures", () => {
     expect(report.unverifiable).toBe(1);
     expect(report.closed).toBe(0);
     expect(report.emptied).toBe(0);
+    expect(report.repaired).toBe(0);
+    expect(db.select().from(rooms).all()).toEqual(before);
+    expect(closeAuditRows(db)).toHaveLength(0);
+  });
+
+  test("an unavailable rejection stays unverifiable: no stamp, no close, no audit", async () => {
+    const db = database().handle.db;
+    seedRoom(db, {
+      id: "room-outage-empty",
+      createdAt: NOW - 5 * HOUR_MS,
+      emptyAt: NOW - 2 * HOUR_MS,
+    });
+    seedRoom(db, {
+      id: "room-outage-unstamped",
+      createdAt: NOW - 2 * HOUR_MS,
+    });
+    const outage = liveKitTwirpError({
+      code: "unavailable",
+      status: 503,
+      message: "no available server",
+    });
+    const livekit = new FakeLiveKit();
+    livekit.failures.set("room-outage-empty", outage);
+    livekit.failures.set("room-outage-unstamped", outage);
+    const before = db.select().from(rooms).all();
+
+    const report = await closeIdleRooms({ db, livekit, now: NOW });
+
+    expect([...livekit.listed].sort()).toEqual([
+      "room-outage-empty",
+      "room-outage-unstamped",
+    ]);
+    expect(report.candidates).toBe(2);
+    expect(report.unverifiable).toBe(2);
+    expect(report.emptied).toBe(0);
+    expect(report.closed).toBe(0);
     expect(report.repaired).toBe(0);
     expect(db.select().from(rooms).all()).toEqual(before);
     expect(closeAuditRows(db)).toHaveLength(0);

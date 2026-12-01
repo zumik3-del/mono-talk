@@ -33,9 +33,22 @@ import {
  * the suites never open a socket or need a LiveKit server (design §12.1).
  */
 
+export function liveKitTwirpError(input: {
+  code: string;
+  status: number;
+  message: string;
+}): Error {
+  return Object.assign(new Error(input.message), {
+    code: input.code,
+    status: input.status,
+  });
+}
+
 export function liveKitNotFoundError(roomId: string): Error {
-  return Object.assign(new Error(`room ${roomId} does not exist`), {
-    code: 5,
+  return liveKitTwirpError({
+    code: "not_found",
+    status: 404,
+    message: `room ${roomId} does not exist`,
   });
 }
 
